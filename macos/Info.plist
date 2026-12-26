@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>org.thaibridge.macos.preview</string>
+    <key>CFBundleName</key><string>ThaiBridge</string>
+    <key>CFBundleDisplayName</key><string>ThaiBridge 0.3.0 Preview 1</string>
+    <key>CFBundleExecutable</key><string>ThaiBridge</string>
+    <key>CFBundleIconFile</key><string>ThaiBridge.icns</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.3.0</string>
+    <key>CFBundleVersion</key><string>3</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSScreenCaptureUsageDescription</key><string>ThaiBridge uses ScreenCaptureKit to transcribe audio from the application you select. It saves transcripts locally.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>ThaiBridge captures digital audio from the selected application for offline transcription.</string>
+</dict>
+</plist>

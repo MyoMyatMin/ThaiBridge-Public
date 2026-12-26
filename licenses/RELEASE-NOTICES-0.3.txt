@@ -1,0 +1,12 @@
+ThaiBridge 0.3.0 Public Preview 1 third-party notice index
+
+- THIRD-PARTY-NOTICES.txt records the Typhoon model's attribution, the upstream
+  checkpoint and the format conversion, and the Typhoon Rust engine license.
+- MODELS-CC-BY-SA-4.0.txt and MODELS-OPENAI-MIT.txt are the respective model terms.
+- runtime/rust-licenses.tsv and runtime/rust-crates/ record target dependency
+  declarations and upstream license material for the Android and Apple Silicon
+  ARM64 builds. RUST-STANDARD-LIBRARY.html covers the Rust standard library.
+- ANDROID-NOTICES.txt includes MIT terms for whisper.cpp/ggml and Kotlin stdlib
+  attribution. The 0.3 build uses Android NDK 28.2.13676358 (r28c), supplementing
+  the older NDK attribution in that file. See runtime/ndk-r28c/ for the installed
+  NDK's two upstream notice files.

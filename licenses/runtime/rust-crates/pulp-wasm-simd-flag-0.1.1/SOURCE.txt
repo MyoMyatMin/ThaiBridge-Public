@@ -1,0 +1,2 @@
+pulp-wasm-simd-flag 0.1.1 declares MIT. The upstream pulp repository supplies the shared license.
+https://github.com/sarah-quinones/pulp
