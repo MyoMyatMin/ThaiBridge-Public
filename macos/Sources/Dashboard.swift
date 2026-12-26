@@ -176,15 +176,45 @@ struct Dashboard: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Session model").font(.headline)
-                        Text(model.modelURL == nil ? "Model files unavailable" : "Local inference")
+                        Text(model.modelURL == nil ? "Model setup required — import Typhoon ASR Edge" : "Local inference")
                             .font(.caption).foregroundStyle(model.modelURL == nil ? Color.orange : .secondary)
                     }
                     Spacer(minLength: 12)
-                    Picker("Session model", selection: $modelOverride) {
-                        Text("Use default").tag("")
-                        Text(EdgeModel.name).tag(EdgeModel.id)
+                    if model.modelURL == nil {
+                        Button("Set up models…") { page = .models }
+                            .buttonStyle(NeutralControl(prominent: true))
+                    } else {
+                        Picker("Session model", selection: $modelOverride) {
+                            Text("Use default").tag("")
+                            Text(EdgeModel.name).tag(EdgeModel.id)
+                        }
+                        .labelsHidden().fixedSize()
                     }
-                    .labelsHidden().fixedSize()
+                }
+
+                if model.modelURL == nil {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "arrow.down.doc")
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 2)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Bring Your Own Model (Offline)").font(.callout.weight(.semibold))
+                            Text("This build does not bundle model weights. Prepare Typhoon ASR Edge locally with tools/prepare-models.py, then import the verified four-file folder.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button("Import Edge folder…") { Task { await model.installModel() } }
+                                    .buttonStyle(NeutralControl(prominent: true))
+                                    .disabled(model.isBusy)
+                                Button("Open Models") { page = .models }
+                                    .buttonStyle(NeutralControl())
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Palette.canvas, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.border).allowsHitTesting(false) }
                 }
 
                 HStack(spacing: 10) {
@@ -197,7 +227,7 @@ struct Dashboard: View {
                             }
                         } label: { Label("Start Recording", systemImage: "waveform") }
                         .buttonStyle(NeutralControl(prominent: true))
-                        .disabled(model.selectedSource == nil || model.modelURL == nil || model.isBusy)
+                        .disabled(model.selectedSource == nil || model.modelURL == nil || model.isBusy || isCaptionsRunning)
                     }
                     if model.isBusy && model.activeID == nil {
                         ProgressView().controlSize(.small)
@@ -206,6 +236,11 @@ struct Dashboard: View {
                     Spacer(minLength: 8)
                     if model.modelURL != nil { StatusPill(text: "Offline ready", symbol: "checkmark.circle") }
                 }
+
+                #if THAIBRIDGE_STREAMING
+                Divider()
+                LiveCaptionsControls(model: model)
+                #endif
             }
             .padding(19)
             .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12))
@@ -299,6 +334,14 @@ struct Dashboard: View {
         }
     }
 
+    private var isCaptionsRunning: Bool {
+        #if THAIBRIDGE_STREAMING
+        model.captions.isRunning
+        #else
+        false
+        #endif
+    }
+
     private func refresh() {
         guard !isRefreshing else { return }
         isRefreshing = true
@@ -310,19 +353,19 @@ struct Dashboard: View {
 
     private var models: some View {
         PageColumn {
-            PageHeading(title: "Models", subtitle: "Manage the local model used for Thai transcription.")
+            PageHeading(title: "Models", subtitle: "Import and verify local offline models prepared from official upstream sources.")
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .center, spacing: 11) {
                     Image(systemName: "cpu").font(.system(size: 19)).frame(width: 36, height: 36)
                         .background(Palette.hover, in: RoundedRectangle(cornerRadius: 8))
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(EdgeModel.name).font(.headline)
-                        Text(model.hasImportedModel ? "Imported model files" : model.modelURL == nil ? "No model files" : "Bundled model files")
+                        Text("\(EdgeModel.name) (Batch)").font(.headline)
+                        Text(model.hasImportedModel ? "Imported into private app storage" : model.modelURL == nil ? "Not installed — required for meeting recording" : "Bundled model files")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 6)
-                    StatusPill(text: model.modelURL == nil ? "Unavailable" : "Ready",
+                    StatusPill(text: model.modelURL == nil ? "Setup required" : "Ready",
                                symbol: model.modelURL == nil ? "exclamationmark.triangle" : "checkmark.circle",
                                color: model.modelURL == nil ? .orange : .secondary)
                 }
@@ -330,6 +373,9 @@ struct Dashboard: View {
                 HStack {
                     if defaultModel == EdgeModel.id { StatusPill(text: "Default") }
                     if model.modelURL != nil { StatusPill(text: "Available offline") }
+                    if model.modelURL != nil {
+                        StatusPill(text: model.hasKeywordVerifiers ? "Keyword verifiers ready" : "Keyword verifiers optional")
+                    }
                     Spacer()
                 }
 
@@ -337,6 +383,7 @@ struct Dashboard: View {
                     VStack(alignment: .leading, spacing: 7) {
                         LabeledContent("Model revision", value: EdgeModel.version)
                         LabeledContent("Runtime", value: EdgeModel.runtime)
+                        LabeledContent("Local prep tool", value: "python3 tools/prepare-models.py batch")
                     }
                     .font(.callout).textSelection(.enabled)
                     .padding(.top, 6)
@@ -344,7 +391,7 @@ struct Dashboard: View {
 
                 Divider()
                 HStack {
-                    Button("Import model folder…") { Task { await model.installModel() } }
+                    Button(model.hasImportedModel ? "Replace model folder…" : "Import model folder…") { Task { await model.installModel() } }
                         .buttonStyle(NeutralControl(prominent: true))
                     if model.hasImportedModel {
                         Button("Remove imported copy") { model.removeModel() }.buttonStyle(NeutralControl())
@@ -359,6 +406,53 @@ struct Dashboard: View {
             .padding(19)
             .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12))
             .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border).allowsHitTesting(false) }
+
+            #if THAIBRIDGE_STREAMING
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(alignment: .center, spacing: 11) {
+                    Image(systemName: "captions.bubble").font(.system(size: 19)).frame(width: 36, height: 36)
+                        .background(Palette.hover, in: RoundedRectangle(cornerRadius: 8))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(EdgeStreamingModel.name) (Optional)").font(.headline)
+                        Text(model.hasImportedStreamingModel ? "Imported into private app storage" : model.captions.streamingPackURL != nil ? "Using external folder" : "Not installed — optional for Floating Live Captions")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 6)
+                    StatusPill(text: model.captions.streamingPackURL == nil ? "Not installed" : "Ready",
+                               symbol: model.captions.streamingPackURL == nil ? "circle.dashed" : "checkmark.circle",
+                               color: .secondary)
+                }
+
+                HStack {
+                    StatusPill(text: "960 ms look-ahead")
+                    if model.captions.streamingPackURL != nil { StatusPill(text: "Available offline") }
+                    Spacer()
+                }
+
+                Text("Prepare locally with `python3 tools/prepare-models.py streaming`, then import the verified `edge-streaming-f32` folder.")
+                    .font(.caption).foregroundStyle(.secondary)
+
+                Divider()
+                HStack {
+                    Button(model.hasImportedStreamingModel ? "Replace streaming folder…" : "Import streaming folder…") {
+                        Task { await model.installStreamingModel() }
+                    }
+                    .buttonStyle(NeutralControl(prominent: !model.hasImportedStreamingModel))
+                    if model.hasImportedStreamingModel {
+                        Button("Remove imported copy") { model.removeStreamingModel() }.buttonStyle(NeutralControl())
+                    }
+                }
+                .disabled(model.activeID != nil || model.isBusy || model.captions.isRunning)
+                if model.captions.isRunning {
+                    Text("Stop live captions to manage streaming model files.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(19)
+            .background(Palette.surface, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Palette.border).allowsHitTesting(false) }
+            #endif
+
             FeedbackLine(model: model, context: .models)
         }
     }
@@ -392,3 +486,4 @@ private struct SidebarItem: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
+

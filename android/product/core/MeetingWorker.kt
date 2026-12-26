@@ -23,8 +23,12 @@ internal class MeetingWorker(
     private val consent: Boolean = false,
     private val recovery: Meeting? = null,
     private val now: () -> Long = System::currentTimeMillis,
+    keywords: String = "",
+    vadMode: VadMode = VadMode.OFF,
     private val progress: (WorkerProgress) -> Unit = { _ -> }
 ) {
+    private val keywords = recovery?.recoveryKeywords ?: keywords
+    private val actualModel = lease.model.withKeywords(this.keywords)
     private val writes = ArrayBlockingQueue<Chunk>(8)
     private val captureProblem = AtomicReference<String?>()
     private val failure = AtomicReference<String?>()
@@ -38,7 +42,7 @@ internal class MeetingWorker(
         recovery.finalized + spool.pendingFrames(recovery.id, recovery.chunks)
     } else 0L
     private var finalizedFrameCount = recovery?.finalized ?: 0L
-    private val frames = FrameSink(CHUNK_FRAMES, ::offer)
+    private val frames = FrameSink(CHUNK_FRAMES, ::offer, vadMode)
 
     private fun publishProgress() {
         progress(
@@ -128,14 +132,14 @@ internal class MeetingWorker(
         var mic: Thread? = null
         try {
             if (recovery == null) {
-                store.begin(id, lease.model, title, consent, now())
+                store.begin(id, actualModel, title, consent, now(), keywords)
             } else {
-                check(recovery.model == lease.model) { "The original model revision is required for recovery." }
+                check(recovery.model == actualModel) { "The original model revision is required for recovery." }
                 check(spool.pending(recovery, now())) { "Recoverable audio is unavailable or expired." }
                 store.resume(id)
             }
             began = true
-            if (!stopped) lease.open()
+            if (!stopped) lease.open(keywords)
             if (!stopped && source != null) {
                 mic = Thread(::capture, "thaibridge-microphone").also { it.start() }
                 writer = Thread(::write, "thaibridge-audio-writer").also { it.start() }
@@ -149,11 +153,11 @@ internal class MeetingWorker(
                     val next = committed + 1
                     val chunk = spool.read(id, next)
                     if (chunk != null) {
-                        val text = lease.decode(chunk.pcm)
+                        val result = if (chunk.skipInference) Recognition("") else lease.recognize(chunk.pcm)
                         if (recovery != null) {
                             check(now() in recovery.started until recovery.recoveryUntil) { "Pending audio recovery expired." }
                         }
-                        store.commit(id, lease.model, chunk, text)
+                        store.commit(id, actualModel, chunk, result)
                         spool.consumed(id, next)
                         finalized(chunk)
                     } else {

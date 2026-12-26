@@ -290,6 +290,7 @@ private fun MainActivity.addLiveSegmentRow(container: LinearLayout, seg: Transcr
     block.addView(Ui.text(this, seg.effectiveText, 15.5f, palette.ink).apply {
         setLineSpacing(Ui.dpF(this@addLiveSegmentRow, 4f), 1.2f)
         setTextIsSelectable(true)
+        Ui.applySelectionTheme(this, palette)
         setPadding(0, Ui.dp(this@addLiveSegmentRow, 4), 0, 0)
     })
     container.addView(block)
@@ -597,8 +598,9 @@ private fun MainActivity.renderTranscriptSegments(
             gravity = Gravity.CENTER_VERTICAL
         }
         headLeft.addView(Ui.text(this, seg.timeRange(), 12.5f, palette.primary, bold = true, tabular = true))
-        if (seg.isEdited) {
-            headLeft.addView(Ui.tag(this, palette, "Edited", TagStyle.NEUTRAL).apply {
+        if (seg.isEdited || seg.boostedText != null) {
+            val title = if (seg.isEdited) "Edited" else "Keyword boost"
+            headLeft.addView(Ui.tag(this, palette, title, TagStyle.NEUTRAL).apply {
                 layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginStart = Ui.dp(this@renderTranscriptSegments, 8) }
             })
         }
@@ -631,6 +633,7 @@ private fun MainActivity.renderTranscriptSegments(
         row.addView(Ui.text(this, bodyText, 15.5f, palette.ink).apply {
             setLineSpacing(Ui.dpF(this@renderTranscriptSegments, 4f), 1.25f)
             setTextIsSelectable(!transcriptEditMode)
+            Ui.applySelectionTheme(this, palette)
             setPadding(0, Ui.dp(this@renderTranscriptSegments, 2), 0, 0)
         })
 
@@ -650,7 +653,7 @@ private fun MainActivity.showEditSegmentDialog(sessionId: String, seg: Transcrip
         setSelection(text.length)
     }
     container.addView(edit)
-    if (seg.isEdited) {
+    if (seg.isEdited || seg.boostedText != null) {
         container.addView(TextView(this).apply {
             text = "Original ASR:\n${seg.originalText}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -667,7 +670,7 @@ private fun MainActivity.showEditSegmentDialog(sessionId: String, seg: Transcrip
             rerender()
         }
     if (seg.isEdited) {
-        builder.setNeutralButton("Reset to original") { _, _ ->
+        builder.setNeutralButton("Reset edit") { _, _ ->
             product.store.resetEdit(sessionId, seg.sequence)
             rerender()
         }
@@ -691,7 +694,7 @@ internal fun MainActivity.showTranscriptOverflowMenu(id: String) {
     }
     if (editCount > 0) {
         actions.add("Reset all edits ($editCount)" to {
-            confirm("Reset all edits?", "Your edited text will revert to the original on-device ASR transcript.") {
+            confirm("Reset all edits?", "Your edited text will revert to the saved recognition.") {
                 product.store.resetAllEdits(id)
                 rerender()
             }
@@ -753,10 +756,12 @@ private fun MainActivity.showTranscriptDetailsDialog(meeting: Meeting, segments:
         appendLine("Original ASR transcript:")
         append(originalAll.ifEmpty { "(No finalized speech text)" })
     }
-    val textView = TextView(this).apply {
+    val textView = TextView(widgetContext()).apply {
         text = details
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextColor(UiTheme.resolve(this@showTranscriptDetailsDialog, product.store.themeMode()).ink)
         setTextIsSelectable(true)
+        Ui.applySelectionTheme(this, UiTheme.resolve(this@showTranscriptDetailsDialog, product.store.themeMode()))
         setPadding(Ui.dp(this@showTranscriptDetailsDialog, 20), Ui.dp(this@showTranscriptDetailsDialog, 12), Ui.dp(this@showTranscriptDetailsDialog, 20), Ui.dp(this@showTranscriptDetailsDialog, 8))
     }
     val scroll = ScrollView(this).apply { addView(textView) }
@@ -1027,6 +1032,7 @@ internal fun MainActivity.renderAiHandoff(
     previewBody = Ui.text(this, "", 13.5f, palette.ink).apply {
         setLineSpacing(Ui.dpF(this@renderAiHandoff, 3f), 1.15f)
         setTextIsSelectable(true)
+        Ui.applySelectionTheme(this, palette)
         setPadding(0, Ui.dp(this@renderAiHandoff, 6), 0, Ui.dp(this@renderAiHandoff, 2))
     }
     previewContent.addView(previewBody)

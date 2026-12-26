@@ -108,3 +108,4 @@ func frameOffset(_ text: String) -> Int? {
     }
     return value * sampleRate
 }
+

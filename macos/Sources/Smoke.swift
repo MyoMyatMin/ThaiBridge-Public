@@ -3,8 +3,12 @@ import Foundation
 
 func runSmoke(_ args: [String]) -> Int32 {
     do {
-        guard let wav = args.first, let model = EdgeModel.bundled else {
-            throw BridgeError("Usage: ThaiBridge --smoke <existing local test WAV>")
+        guard let wav = args.first else {
+            throw BridgeError("Usage: ThaiBridge --smoke <existing local test WAV> [<edge-model-dir>]")
+        }
+        let explicitModel = args.dropFirst().first.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        guard let model = explicitModel ?? EdgeModel.bundled else {
+            throw BridgeError("No bundled model in BYOM build. Pass <edge-model-dir> as the second argument.")
         }
         try EdgeModel.verify(model)
         let decoder = try EdgeDecoder(directory: model)
@@ -49,3 +53,4 @@ func runSmoke(_ args: [String]) -> Int32 {
         return 1
     }
 }
+

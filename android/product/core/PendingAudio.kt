@@ -30,7 +30,9 @@ internal class PendingAudio(
         check(dir.isDirectory || dir.mkdir()) { "Pending audio storage unavailable." }
         val destination = item(id, chunk.sequence)
         val payload = ByteBuffer.allocate(8 + chunk.pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-        payload.putLong(chunk.firstFrame)
+        // A negative encoded position records the VAD decision across recovery.
+        // Legacy positive offsets retain their original interpretation and size.
+        payload.putLong(if (chunk.skipInference) chunk.firstFrame.inv() else chunk.firstFrame)
         payload.asShortBuffer().put(chunk.pcm)
         val bytes = payload.array()
         check(root.usableSpace >= minimumFree + bytes.size) { "Storage is low. Pending audio could not be saved." }
@@ -55,10 +57,12 @@ internal class PendingAudio(
         val length = file.length()
         check(length in 10L..(8L + CHUNK_FRAMES * 2) && length % 2L == 0L) { "Pending audio chunk is corrupt." }
         val input = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
-        val firstFrame = input.long
+        val encoded = input.long
+        val silent = encoded < 0L
+        val firstFrame = if (silent) encoded.inv() else encoded
         val pcm = ShortArray((length.toInt() - 8) / 2)
         input.asShortBuffer().get(pcm)
-        return Chunk(sequence, firstFrame, pcm)
+        return Chunk(sequence, firstFrame, pcm, silent)
     }
 
     fun consumed(id: String, sequence: Long) {
@@ -93,6 +97,7 @@ internal class PendingAudio(
         meeting.recoveryUntil > now && now >= meeting.started && meeting.state == "interrupted"
 
     @Synchronized fun prune(store: SessionStore, now: Long = System.currentTimeMillis()) {
+        store.expireRecoveryKeywords(now)
         root.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
             val meeting = store.find(dir.name)
             if (meeting?.state == "active") return@forEach

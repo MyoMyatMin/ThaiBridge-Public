@@ -1,4 +1,4 @@
-ThaiBridge 0.2 third-party notices
+ThaiBridge 0.5.1 Public Preview third-party notices
 
 Typhoon ASR Edge model files (bundled on macOS and imported separately on Android)
 Model and attribution: Typhoon Team, SCB 10X. Warit Sirichotedumrong,
@@ -10,8 +10,21 @@ The original NeMo checkpoint was converted to Safetensors and JSON with the
 pinned upstream Rust project's exporter. The export was not retrained or fine-tuned.
 The supplied export is distributed under the same CC BY-SA 4.0 terms.
 
-Typhoon Rust inference engine (both platforms)
-Apache-2.0. The build adds a ThaiBridge C ABI adapter to the upstream crate.
+Typhoon ASR Edge Streaming model files (optional separate opt-in model pack)
+Model and attribution: Typhoon Team, SCB 10X.
+Source: https://huggingface.co/typhoon-ai/typhoon-asr-edge-streaming/tree/caca4873fdc8348e9cc6cac89d1090358510f2fb
+License: CC BY-SA 4.0 (weights), Apache-2.0 (model code), https://creativecommons.org/licenses/by-sa/4.0/
+Publisher terms: https://opentyphoon.ai/tac
+The original NeMo checkpoint (typhoon_asr_edge_streaming.nemo) was converted to
+f32 Safetensors and JSON with the pinned upstream Rust project's exporter
+(typhoon-asr-inference@0974c697eea4070981d3eb13adced1e06113a1d3) without
+retraining or fine-tuning. The supplied export is distributed under the same
+CC BY-SA 4.0 terms.
+
+Typhoon Rust inference engine and streaming capture bridge (both platforms)
+Apache-2.0. The build adds ThaiBridge C ABI / JNI adapters and streaming
+model-pack SHA-256 verification (sha2 0.11.0, digest 0.11.3, cpufeatures 0.3.0;
+MIT OR Apache-2.0) to the upstream crate.
 Source: https://github.com/pongib/typhoon-asr-inference/tree/0974c697eea4070981d3eb13adced1e06113a1d3
 
 Rust standard library (both platforms)

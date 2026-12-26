@@ -37,14 +37,22 @@ class MainActivity : Activity() {
     internal var titleDraft = ""
     internal var consentDraft = false
     internal var overrideDraft: String? = null
-    internal var draftFields: Triple<EditText, RadioGroup, CheckBox>? = null
-    internal var draftChoices = emptyMap<Int, Model?>()
+    internal var draftSnapshot: (() -> Unit)? = null
+
+    internal var vocabKeywords = mutableListOf<VocabEntry>()
+    internal var vocabEditingIndex: Int? = null
+    internal var vocabEnabled = false
+    internal var pendingVocabExport: String? = null
 
     internal var historyQuery = ""
     internal var historyFilter = "all"
     internal var transcriptQuery = ""
     internal var transcriptEditMode = false
     internal val selectedSequences = linkedSetOf<Long>()
+    internal val mergeOrdered = mutableListOf<String>()
+    internal var mergeTitleDraft = ""
+    internal var mergeContinuous = true
+    internal var mergePending = false
     internal var aiScope = "auto"
     internal var aiDestination = AiTargetApp.CHATGPT
     internal var aiRememberDestination = false
@@ -59,6 +67,7 @@ class MainActivity : Activity() {
     private var bottomInsetPx = 0
     private var rootLayout: LinearLayout? = null
     private var recordingRefs: RecordingViewRefs? = null
+    private var quickRefs: QuickConversationRefs? = null
     internal var homeHeroTimer: android.widget.TextView? = null
     private var activePalette: Palette = UiTheme.Light
     private var historyFilterRunnable: Runnable? = null
@@ -70,12 +79,14 @@ class MainActivity : Activity() {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val initialPalette = UiTheme.resolve(this, product.store.themeMode())
+        setTheme(if (initialPalette.isDark) R.style.Theme_ThaiBridge_Dark else R.style.Theme_ThaiBridge_Light)
         super.onCreate(savedInstanceState)
         aiTask = AiTask.fromKey(product.store.defaultAiTask())
         aiLanguage = AiLanguage.fromLabel(product.store.defaultAiLanguage())
 
         if (savedInstanceState != null) {
-            modelAction = listOf(EDGE, BASE).firstOrNull { it.id == savedInstanceState.getString("model") }
+            modelAction = listOf(EDGE, BASE, STREAMING).firstOrNull { it.id == savedInstanceState.getString("model") }
             savedInstanceState.getString("export")?.let { exporting = it to savedInstanceState.getBoolean("markdown") }
             session = savedInstanceState.getString("session")
             screen = savedInstanceState.getString("screen") ?: "home"
@@ -101,6 +112,10 @@ class MainActivity : Activity() {
             aiLanguage = AiLanguage.fromLabel(savedInstanceState.getString("aiLanguage") ?: aiLanguage.label)
             aiCustomPrompt = savedInstanceState.getString("aiCustomPrompt").orEmpty()
             promptReturnTo = savedInstanceState.getString("promptReturnTo") ?: "settings"
+            vocabEnabled = savedInstanceState.getBoolean("vocabEnabled", false)
+            vocabKeywords = parseVocabList(savedInstanceState.getString("vocabList").orEmpty()).toMutableList()
+            vocabEditingIndex = savedInstanceState.getInt("vocabEditingIndex", -1).takeIf { it >= 0 }
+            pendingVocabExport = savedInstanceState.getString("pendingVocabExport")
         }
 
         if (product.status.busy) {
@@ -135,6 +150,10 @@ class MainActivity : Activity() {
         state.putString("aiLanguage", aiLanguage.label)
         state.putString("aiCustomPrompt", aiCustomPrompt)
         state.putString("promptReturnTo", promptReturnTo)
+        state.putBoolean("vocabEnabled", vocabEnabled)
+        state.putString("vocabList", serializeVocabList(vocabKeywords))
+        state.putInt("vocabEditingIndex", vocabEditingIndex ?: -1)
+        state.putString("pendingVocabExport", pendingVocabExport)
         super.onSaveInstanceState(state)
     }
 
@@ -154,10 +173,13 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         when (screen) {
             "recording" -> openTab(MainTab.HOME)
+            "conversation" -> openTab(MainTab.HOME)
             "new" -> openTab(MainTab.HOME)
             "transcript" -> openTab(transcriptOriginTab)
+            "merge" -> openTab(MainTab.HISTORY)
             "handoff" -> openTranscript(session.orEmpty(), transcriptOriginTab)
             "prompts" -> if (promptReturnTo == "handoff" && session != null) openAiHandoff(session!!) else openTab(MainTab.SETTINGS)
+            "vocab" -> openTab(MainTab.SETTINGS)
             "history", "settings" -> openTab(MainTab.HOME)
             else -> super.onBackPressed()
         }
@@ -179,7 +201,51 @@ class MainActivity : Activity() {
             openRecording()
             return
         }
+        if (product.quickConversation.snapshot().phase.isActive) {
+            message("Stop Quick Conversation before starting a meeting recording.")
+            return
+        }
         screen = "new"
+        rerender()
+    }
+
+    internal fun openQuickConversation() {
+        rememberDraft()
+        screen = "conversation"
+        rerender()
+    }
+
+    internal fun startQuickConversation() {
+        if (product.status.busy) {
+            message("Finish the active meeting recording first.")
+            return
+        }
+        if (product.quickConversation.snapshot().phase.isActive) return
+        val permissions = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+        val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), 4)
+            return
+        }
+        try {
+            val lookaheadMs = product.store.quickLookaheadMs()
+            startForegroundService(
+                Intent(this, CaptureService::class.java)
+                    .setAction("quick_start")
+                    .putExtra("lookahead_ms", lookaheadMs)
+            )
+            rerender()
+        } catch (_: Exception) {
+            product.quickConversation.onError("Android rejected the Quick Conversation foreground service.")
+            rerender()
+        }
+    }
+
+    internal fun stopQuickConversation() {
+        runCatching {
+            startService(Intent(this, CaptureService::class.java).setAction("quick_stop"))
+        }
         rerender()
     }
 
@@ -199,6 +265,11 @@ class MainActivity : Activity() {
         session = id
         transcriptOriginTab = fromTab
         screen = "transcript"
+        rerender()
+    }
+
+    internal fun openMerge() {
+        screen = "merge"
         rerender()
     }
 
@@ -228,22 +299,20 @@ class MainActivity : Activity() {
     }
 
     internal fun rememberDraft() {
-        draftFields?.let { (title, options, consent) ->
-            titleDraft = title.text.toString()
-            consentDraft = consent.isChecked
-            overrideDraft = draftChoices[options.checkedRadioButtonId]?.id
-        }
+        draftSnapshot?.invoke()
     }
 
     internal fun rerender() {
-        draftFields = null
+        draftSnapshot = null
         recordingRefs = null
+        quickRefs = null
         homeHeroTimer = null
         val palette = UiTheme.resolve(this, product.store.themeMode())
         activePalette = palette
+        setTheme(if (palette.isDark) R.style.Theme_ThaiBridge_Dark else R.style.Theme_ThaiBridge_Light)
 
         val isTopTab = screen in setOf("home", "history", "settings")
-        val hasDock = screen in setOf("new", "recording", "transcript", "handoff", "prompts")
+        val hasDock = screen in setOf("new", "recording", "conversation", "transcript", "handoff", "prompts", "merge")
         UiTheme.applySystemBars(window, palette, bottomBarSurface = isTopTab || hasDock)
 
         val root = LinearLayout(this).apply {
@@ -256,6 +325,13 @@ class MainActivity : Activity() {
             "home", "history", "settings" -> Ui.appBarTop(this, palette, "ThaiBridge", brandMark = true)
             "new" -> Ui.appBarTop(this, palette, "New recording", onBack = { openTab(MainTab.HOME) })
             "recording" -> Ui.appBarTop(this, palette, "Recording workspace", onBack = { openTab(MainTab.HOME) })
+            "conversation" -> Ui.appBarTop(
+                this,
+                palette,
+                "Quick Conversation",
+                onBack = { openTab(MainTab.HOME) },
+                rightAction = quickTopBarRightAction(palette)
+            )
             "transcript" -> Ui.appBarTop(
                 this,
                 palette,
@@ -265,12 +341,22 @@ class MainActivity : Activity() {
                     session?.let(::showTranscriptOverflowMenu)
                 }
             )
+            "merge" -> Ui.appBarTop(this, palette, "Merge transcripts", onBack = { openTab(MainTab.HISTORY) })
             "handoff" -> Ui.appBarTop(this, palette, "Use with AI", onBack = {
                 session?.let { openTranscript(it, transcriptOriginTab) } ?: openTab(MainTab.HISTORY)
             })
             "prompts" -> Ui.appBarTop(this, palette, "Prompt library", onBack = {
                 if (promptReturnTo == "handoff" && session != null) openAiHandoff(session!!) else openTab(MainTab.SETTINGS)
             })
+            "vocab" -> Ui.appBarTop(
+                this,
+                palette,
+                "Custom vocabulary",
+                onBack = { openTab(MainTab.SETTINGS) },
+                rightAction = Ui.iconButton(this, palette, UiIcon.MORE, "Import or export vocabulary") {
+                    showVocabTools(palette)
+                }
+            )
             else -> Ui.appBarTop(this, palette, "ThaiBridge", brandMark = true)
         }
         topBar.setPadding(topBar.paddingLeft, topBar.paddingTop + topInsetPx, topBar.paddingRight, topBar.paddingBottom)
@@ -306,17 +392,20 @@ class MainActivity : Activity() {
             "settings" -> { currentTab = MainTab.SETTINGS; renderSettings(content, palette) }
             "new" -> renderNewRecording(content, dockContent, palette)
             "recording" -> recordingRefs = renderRecording(content, dockContent, scroll, palette)
+            "conversation" -> quickRefs = renderQuickConversation(content, dockContent, scroll, palette)
             "transcript" -> {
                 val id = session
                 if (id != null) renderTranscript(content, dockContent, palette, id)
                 else { currentTab = MainTab.HISTORY; screen = "history"; renderHistory(content, palette) }
             }
+            "merge" -> renderMerge(content, dockContent, palette)
             "handoff" -> {
                 val id = session
                 if (id != null) renderAiHandoff(content, dockContent, palette, id)
                 else { currentTab = MainTab.HISTORY; screen = "history"; renderHistory(content, palette) }
             }
             "prompts" -> renderPromptLibrary(content, dockContent, palette, promptReturnTo)
+            "vocab" -> renderVocabulary(content, palette)
             else -> { currentTab = MainTab.HOME; screen = "home"; renderHome(content, palette) }
         }
 
@@ -358,6 +447,10 @@ class MainActivity : Activity() {
 
     internal fun startCaptureIntent(intent: Intent, microphone: Boolean) {
         if (product.status.busy || waitingForStart) return
+        if (product.quickConversation.snapshot().phase.isActive) {
+            message("Stop Quick Conversation before starting a meeting recording.")
+            return
+        }
         val permissions = mutableListOf<String>()
         if (microphone) permissions.add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) permissions.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -392,6 +485,13 @@ class MainActivity : Activity() {
                     "Permissions granted. Tap Start again."
                 else "Microphone or notification permission was denied."
             )
+        } else if (requestCode == 4) {
+            if (grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED }) {
+                message("Permissions granted. Tap the microphone to start.")
+            } else {
+                product.quickConversation.onError("Microphone or notification permission was denied.")
+                if (screen == "conversation") rerender()
+            }
         }
     }
 
@@ -424,6 +524,9 @@ class MainActivity : Activity() {
                     recordingRefs?.let { updateRecordingView(it, activePalette) }
                     delayMs = if (s.busy && s.state == "Recording") 100L else 250L
                 }
+            } else if (screen == "conversation") {
+                quickRefs?.let(::updateQuickConversationView)
+                delayMs = if (product.quickConversation.snapshot().phase.isActive) 120L else 350L
             } else if (screen == "home" && product.status.busy) {
                 val s = product.status
                 val timerText = if (s.capturedUnknown) "${duration(s.finalizedFrames)} finalized" else duration(s.frames)
@@ -453,9 +556,25 @@ class MainActivity : Activity() {
     @Suppress("DEPRECATION")
     internal fun pickModel(model: Model) {
         modelAction = model
-        val intent = if (model == EDGE) Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        val intent = if (model == EDGE || model == STREAMING) Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
         startActivityForResult(intent.putExtra(Intent.EXTRA_LOCAL_ONLY, true), 2)
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun pickKeywordVerifiers() {
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(Intent.EXTRA_LOCAL_ONLY, true),
+            6
+        )
+    }
+
+    internal fun removeLocalKeywordVerifiers() {
+        confirm("Remove local keyword verifiers?", "Keyword boosting will be disabled until verifiers are imported again. Your keyword list stays saved.") {
+            val dir = product.localVerifierDirectory()
+            check(!dir.exists() || dir.deleteRecursively()) { "Could not remove local keyword verifiers." }
+            rerender()
+        }
     }
 
     @Deprecated("Uses the platform document picker without external dependencies.")
@@ -489,7 +608,7 @@ class MainActivity : Activity() {
             rerender()
             background("Model installed.") {
                 val destination = product.directory(model)
-                val edgeFiles = if (model == EDGE) {
+                val edgeFiles = if (model == EDGE || model == STREAMING) {
                     val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
                     val names = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     checkNotNull(contentResolver.query(children, names, null, null, null)).use { cursor ->
@@ -501,12 +620,89 @@ class MainActivity : Activity() {
                         }
                     }
                 } else emptyMap()
-                val staged = ModelFiles.prepare(checkNotNull(destination.parentFile), model) { asset ->
+                val verifierNames = ModelFiles.KEYWORD_VERIFIERS.map { it.name }
+                val presentVerifiers = if (model == EDGE) verifierNames.filter { it in edgeFiles } else emptyList()
+                if (presentVerifiers.isNotEmpty()) {
+                    check(presentVerifiers.size == verifierNames.size) {
+                        "Incomplete keyword verifiers: both kws_verifier.json and kws_verifier_stage1.json are required."
+                    }
+                }
+                val extra = if (presentVerifiers.size == verifierNames.size) ModelFiles.KEYWORD_VERIFIERS else emptyList()
+                val staged = ModelFiles.prepare(checkNotNull(destination.parentFile), model, extra) { asset ->
                     val file = if (model == BASE) uri else checkNotNull(edgeFiles[asset.name]) { "Missing ${asset.name}" }
                     checkNotNull(contentResolver.openInputStream(file)) { "Cannot read ${asset.name}" }
                 }
                 try {
-                    product.models.publishInstall(model.id) { ModelFiles.publish(staged, destination) }
+                    if (model == STREAMING) {
+                        product.models.publishStreamingInstall { ModelFiles.publish(staged, destination) }
+                    } else {
+                        product.models.publishInstall(model.id) { ModelFiles.publish(staged, destination) }
+                    }
+                } finally {
+                    staged.deleteRecursively()
+                }
+            }
+        } else if (requestCode == 4) {
+            if (resultCode != RESULT_OK || uri == null) return
+            if (uri.authority !in localDocumentProviders) {
+                message("Choose a local .txt file on this device.")
+                return
+            }
+            product.io.execute {
+                val result = runCatching {
+                    checkNotNull(contentResolver.openInputStream(uri)).use { it.bufferedReader(Charsets.UTF_8).readText() }
+                }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    val text = result.getOrElse { err ->
+                        message(err.message ?: "Could not read vocabulary file.")
+                        return@runOnUiThread
+                    }
+                    val lines = text.lineSequence().filter { it.isNotBlank() }.map { it.trim() }.toList()
+                    if (lines.isEmpty()) {
+                        message("The file contains no keyword entries.")
+                        return@runOnUiThread
+                    }
+                    previewAndConfirmVocabImport(lines)
+                }
+            }
+        } else if (requestCode == 5) {
+            val target = pendingVocabExport
+            pendingVocabExport = null
+            if (resultCode != RESULT_OK || uri == null || target == null) return
+            if (uri.authority !in localDocumentProviders) {
+                message("Choose a local folder on this device.")
+                return
+            }
+            background("Vocabulary exported.") {
+                checkNotNull(contentResolver.openOutputStream(uri, "wt")).use {
+                    it.write(target.toByteArray(Charsets.UTF_8))
+                }
+            }
+        } else if (requestCode == 6) {
+            if (resultCode != RESULT_OK || uri == null) return
+            if (uri.authority !in localDocumentProviders) {
+                message("Choose a local folder on this device.")
+                return
+            }
+            background("Keyword verifiers verified and installed.") {
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+                val names = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val files = checkNotNull(contentResolver.query(children, names, null, null, null)).use { cursor ->
+                    buildMap {
+                        while (cursor.moveToNext()) put(
+                            cursor.getString(1),
+                            DocumentsContract.buildDocumentUriUsingTree(uri, cursor.getString(0))
+                        )
+                    }
+                }
+                val destination = product.localVerifierDirectory()
+                val staged = ModelFiles.prepareKeywordVerifiers(checkNotNull(destination.parentFile)) { asset ->
+                    val file = checkNotNull(files[asset.name]) { "Missing ${asset.name}" }
+                    checkNotNull(contentResolver.openInputStream(file)) { "Cannot read ${asset.name}" }
+                }
+                try {
+                    ModelFiles.publishReplace(staged, destination)
                 } finally {
                     staged.deleteRecursively()
                 }
@@ -514,9 +710,11 @@ class MainActivity : Activity() {
         }
     }
 
+    internal fun refreshModelsPublic() = refreshModels()
+
     private fun refreshModels() {
         product.io.execute {
-            val result = listOf(EDGE, BASE).associate { model ->
+            val result = listOf(EDGE, BASE, STREAMING).associate { model ->
                 val directory = product.directory(model)
                 directory.parentFile?.listFiles()?.filter { it.name.startsWith(".import-") }
                     ?.forEach { it.deleteRecursively() }
@@ -528,19 +726,19 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 modelStatus.putAll(result)
-                if (screen in setOf("home", "settings", "new")) rerender()
+                if (screen in setOf("home", "settings", "new", "conversation")) rerender()
             }
         }
     }
 
-    private fun background(success: String, job: () -> Unit) {
+    internal fun background(success: String, job: () -> Unit) {
         product.io.execute {
             val error = runCatching(job).exceptionOrNull()
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 preparing = false
                 message(error?.message ?: success)
-                if (screen == "settings") refreshModels()
+                if (screen in setOf("settings", "conversation")) refreshModels()
             }
         }
     }

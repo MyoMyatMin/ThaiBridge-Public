@@ -11,7 +11,7 @@ import android.graphics.drawable.Drawable
 
 internal enum class UiIcon {
     HOME, HISTORY, SETTINGS, MIC, SEARCH, CHEVRON, BACK, CHECK, PAUSE, PLAY, STOP,
-    COPY, SPARK, EDIT, MOON, MORE, SHARE, WARNING, DELETE, RESET, CLEAR
+    COPY, SPARK, EDIT, MOON, MORE, SHARE, WARNING, DELETE, RESET, CLEAR, MERGE, ADD, REORDER, UP, DOWN
 }
 
 internal class VectorIconDrawable(
@@ -95,6 +95,26 @@ internal class VectorIconDrawable(
             }
             UiIcon.CHEVRON -> {
                 path.moveTo(9f * s, 6f * s); path.lineTo(15f * s, 12f * s); path.lineTo(9f * s, 18f * s)
+                canvas.drawPath(path, strokePaint)
+            }
+            UiIcon.ADD -> {
+                path.moveTo(5f * s, 12f * s); path.lineTo(19f * s, 12f * s)
+                path.moveTo(12f * s, 5f * s); path.lineTo(12f * s, 19f * s)
+                canvas.drawPath(path, strokePaint)
+            }
+            UiIcon.REORDER -> {
+                for (x in listOf(9f, 15f)) {
+                    for (y in listOf(6f, 12f, 18f)) {
+                        canvas.drawCircle(x * s, y * s, 1.35f * s, fillPaint)
+                    }
+                }
+            }
+            UiIcon.UP, UiIcon.DOWN -> {
+                val tip = if (icon == UiIcon.UP) 8f else 16f
+                val edge = if (icon == UiIcon.UP) 15f else 9f
+                path.moveTo(5f * s, edge * s)
+                path.lineTo(12f * s, tip * s)
+                path.lineTo(19f * s, edge * s)
                 canvas.drawPath(path, strokePaint)
             }
             UiIcon.BACK -> {
@@ -189,6 +209,17 @@ internal class VectorIconDrawable(
             UiIcon.CLEAR -> {
                 path.moveTo(6f * s, 6f * s); path.lineTo(18f * s, 18f * s)
                 path.moveTo(18f * s, 6f * s); path.lineTo(6f * s, 18f * s)
+                canvas.drawPath(path, strokePaint)
+            }
+            UiIcon.MERGE -> {
+                // Two source nodes (6,6) and (6,18) curving smoothly into one target node (18,12).
+                canvas.drawCircle(6f * s, 6f * s, 2.5f * s, fillPaint)
+                canvas.drawCircle(6f * s, 18f * s, 2.5f * s, fillPaint)
+                canvas.drawCircle(18f * s, 12f * s, 2.5f * s, fillPaint)
+                path.moveTo(8.5f * s, 6f * s)
+                path.cubicTo(12f * s, 6f * s, 12f * s, 12f * s, 15.5f * s, 12f * s)
+                path.moveTo(8.5f * s, 18f * s)
+                path.cubicTo(12f * s, 18f * s, 12f * s, 12f * s, 15.5f * s, 12f * s)
                 canvas.drawPath(path, strokePaint)
             }
         }

@@ -4,12 +4,16 @@
     <style name="Theme.ThaiBridge.Light" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#FAFAFA</item>
         <item name="android:colorAccent">#141414</item>
+        <item name="android:colorControlActivated">#141414</item>
+        <item name="android:textColorHighlight">#38141414</item>
         <item name="android:statusBarColor">#FAFAFA</item>
         <item name="android:navigationBarColor">#FFFFFF</item>
     </style>
     <style name="Theme.ThaiBridge.Dark" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#101010</item>
         <item name="android:colorAccent">#F4F4F4</item>
+        <item name="android:colorControlActivated">#F4F4F4</item>
+        <item name="android:textColorHighlight">#55F4F4F4</item>
         <item name="android:statusBarColor">#101010</item>
         <item name="android:navigationBarColor">#181818</item>
     </style>

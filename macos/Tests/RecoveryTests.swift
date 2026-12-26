@@ -20,7 +20,7 @@ struct RecoveryTests {
         var healthy = try makeSession("Healthy")
         healthy.cursor = 1
         try store.save(healthy)
-        let original = Segment(id: 1, start: 0, end: 16_000, original: "original", edited: "edit")
+        let original = Segment(id: 1, start: 0, end: 16_000, original: "original", edited: "edit", boosted: "boosted")
         try store.save(original, for: healthy.id)
 
         let damagedHeader = try makeSession("Damaged metadata")
@@ -32,7 +32,12 @@ struct RecoveryTests {
         try store.save(damagedChunk)
         try store.save(original, for: damagedChunk.id)
         try corrupt.write(to: store.folder(damagedChunk.id).appendingPathComponent("segment-000000002.json"))
-        let tail = Segment(id: 3, start: 32_000, end: 48_000, original: "readable tail")
+        let oldSegment = Data(#"{"id":3,"start":32000,"end":48000,"original":"readable tail"}"#.utf8)
+        let tail = try JSONDecoder().decode(Segment.self, from: oldSegment)
+        precondition(tail.boosted == nil && tail.text == "readable tail")
+        precondition(original.text == "edit" && original.boosted == "boosted" && original.original == "original")
+        precondition(validKeywordList("ThaiBridge = ไทยบริดจ์ | ไทบริดจ์") && !validKeywordList("term = "))
+        precondition(!validKeywordList(Array(repeating: "term", count: 65).joined(separator: "\n")))
         try store.save(tail, for: damagedChunk.id)
 
         let orphan = try makeSession("Missing metadata and transcript")

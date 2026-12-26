@@ -18,11 +18,16 @@ final class AppModel: ObservableObject {
     @Published var error: String?
     @Published var feedback: ContextMessage?
     @Published var hasImportedModel = false
+    @Published var hasImportedStreamingModel = false
     @Published var showWorkspace = false
+    #if THAIBRIDGE_STREAMING
+    let captions = LiveCaptionsController()
+    #endif
 
     private let store: LocalStore?
     private var instanceLock: AppInstanceLock?
     private var captureActivity: NSObjectProtocol?
+    private var captureLease: CaptureLease?
     private var pipeline: CapturePipeline?
     private var stream: SCStream?
     private var source: AudioSource?
@@ -38,7 +43,12 @@ final class AppModel: ObservableObject {
             let lock = try AppInstanceLock(root: repository.root)
             store = repository
             instanceLock = lock
-            hasImportedModel = FileManager.default.fileExists(atPath: repository.importedModel.path)
+            hasImportedModel = EdgeModel.hasCompleteFiles(repository.importedModel)
+            hasImportedStreamingModel = EdgeStreamingModel.hasCompleteFiles(repository.importedStreamingModel)
+            #if THAIBRIDGE_STREAMING
+            captions.managedPackURL = repository.importedStreamingModel
+            captions.refreshPackSelection()
+            #endif
             do {
                 let recovery = try repository.recover()
                 sessions = recovery.sessions
@@ -51,9 +61,26 @@ final class AppModel: ObservableObject {
             store = nil
             self.error = "Could not open private application storage: \(error.localizedDescription)"
         }
+        #if THAIBRIDGE_STREAMING
+        captions.onSaveSession = { [weak self] sourceName, finals, interrupted in
+            guard let self else { return .failure(BridgeError("Application storage is unavailable.")) }
+            return self.saveCaptionSession(sourceName: sourceName, finals: finals, interrupted: interrupted)
+        }
+        #endif
     }
 
     var modelURL: URL? { hasImportedModel ? store?.importedModel : EdgeModel.bundled }
+    var keywordVerifierDirectory: URL? {
+        if let modelURL, EdgeModel.hasKeywordVerifiers(modelURL) {
+            return modelURL
+        }
+        if let bundled = Bundle.main.resourceURL?.appendingPathComponent("EdgeKeywords"),
+           EdgeModel.hasKeywordVerifiers(bundled) {
+            return bundled
+        }
+        return nil
+    }
+    var hasKeywordVerifiers: Bool { keywordVerifierDirectory != nil }
     var active: Session? { sessions.first { $0.id == activeID } }
     var viewed: Session? { sessions.first { $0.id == viewingID } }
 
@@ -70,6 +97,12 @@ final class AppModel: ObservableObject {
 
     func start(modelOverride: String? = nil) async {
         guard let store, activeID == nil, !isBusy else { return }
+        #if THAIBRIDGE_STREAMING
+        guard !captions.isRunning else {
+            error = "Stop live captions before starting a recording."
+            return
+        }
+        #endif
         guard let selection = sources.first(where: { $0.id == selectedSource }) else {
             error = "Select a running application as the audio source."
             return
@@ -81,13 +114,22 @@ final class AppModel: ObservableObject {
         interruption = nil
         feedback = nil
         defer { isBusy = false }
+        let keywords = defaults.bool(forKey: "edgeBoostEnabled")
+            ? defaults.string(forKey: "edgeKeywordList") ?? "" : ""
+        let verifierDirectory = keywordVerifierDirectory
+        if !keywords.isEmpty && verifierDirectory == nil {
+            error = "Keyword boosting verifiers are not installed in your local Edge model folder. Prepare optional verifiers locally or turn off keyword boosting in Settings."
+            return
+        }
+        let vadMode = defaults.string(forKey: "vadMode").flatMap(VadMode.init(rawValue:)) ?? .balanced
         let session = Session(title: selection.name + " · " + sessionDate(Date()),
                               source: selection.name)
         do {
+            let lease = try CaptureLease.reserve()
             let catalog = try await CaptureCatalog.load()
             let decoder = try await Task.detached(priority: .userInitiated) {
                 try EdgeModel.verify(modelURL)
-                return try EdgeDecoder(directory: modelURL)
+                return try EdgeDecoder(directory: modelURL, keywordList: keywords, verifierDirectory: verifierDirectory)
             }.value
             try store.begin(session)
             sessions.insert(session, at: 0)
@@ -96,10 +138,11 @@ final class AppModel: ObservableObject {
             pendingFrames = 0
             level = 0
             source = selection
-            let capture = CapturePipeline(store: store, sessionID: session.id, decoder: decoder) { [weak self] event in
+            let capture = CapturePipeline(store: store, sessionID: session.id, decoder: decoder, vadMode: vadMode) { [weak self] event in
                 DispatchQueue.main.async { self?.receive(event) }
             }
             pipeline = capture
+            captureLease = lease
             captureActivity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
                                                                      reason: "Transcribe selected application audio")
             let started = try await catalog.start(source: selection, output: capture)
@@ -210,6 +253,7 @@ final class AppModel: ObservableObject {
             }
             activeID = nil
             pipeline = nil
+            captureLease = nil
             if let captureActivity { ProcessInfo.processInfo.endActivity(captureActivity) }
             captureActivity = nil
             source = nil
@@ -221,11 +265,64 @@ final class AppModel: ObservableObject {
         }
     }
 
+    #if THAIBRIDGE_STREAMING
+    func startLiveCaptions() {
+        guard let selection = sources.first(where: { $0.id == selectedSource }) else {
+            error = "Select a running application as the audio source."
+            return
+        }
+        captions.start(source: selection, canStart: activeID == nil && !isBusy)
+    }
+
+    private func saveCaptionSession(sourceName: String, finals: [FinalCaption], interrupted: Bool) -> Result<Void, Error> {
+        guard let store else { return .failure(BridgeError("Local session storage is unavailable.")) }
+        var session = Session(title: "\(sourceName) · Captions · \(sessionDate(Date()))", source: sourceName)
+        session.modelID = "typhoon-asr-edge-streaming"
+        session.modelVersion = "caca4873"
+        session.engine = "typhoon-asr-inference@0974c697"
+        session.status = interrupted ? .interrupted : .completed
+        if interrupted {
+            session.issue = "Live captions ended after a capture interruption. Saved available finalized lines."
+        }
+        // Keep saved segment timestamps strictly monotonic and non-overlapping across retries.
+        var offset = 0
+        var segments: [Segment] = []
+        segments.reserveCapacity(finals.count)
+        for (index, item) in finals.enumerated() {
+            let span = max(1, Int(min(item.endSample >= item.startSample ? item.endSample - item.startSample : 1, UInt64(Int.max / 4))))
+            let start = offset
+            let end = offset + span
+            offset = end
+            segments.append(Segment(id: index + 1, start: start, end: end, original: item.text))
+        }
+        session.frames = offset
+        do {
+            try store.begin(session)
+            for seg in segments {
+                try store.save(seg, for: session.id)
+            }
+            try store.clearPending(session.id)
+            sessions.insert(session, at: 0)
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+    #endif
+
     func requestQuit(_ completion: @escaping () -> Void) -> Bool {
-        guard pipeline != nil else { return true }
-        afterFinish = completion
-        Task { await stop() }
-        return false
+        if pipeline != nil {
+            afterFinish = completion
+            Task { await stop() }
+            return false
+        }
+        #if THAIBRIDGE_STREAMING
+        if captions.isRunning {
+            captions.stopForQuit(completion)
+            return false
+        }
+        #endif
+        return true
     }
 
     private func updateActive(_ apply: (inout Session) -> Void) {
@@ -256,6 +353,23 @@ final class AppModel: ObservableObject {
             sessions.removeAll { $0.id == id }
             if viewingID == id { viewingID = nil; viewedSegments = [] }
         } catch { report(error) }
+    }
+
+    func merge(ids: [UUID], title: String, continuous: Bool) throws -> Session {
+        guard let store else { throw BridgeError("Local session storage is unavailable.") }
+        let sources = ids.compactMap { id in sessions.first { $0.id == id } }
+        guard sources.count == ids.count, !ids.contains(where: { $0 == activeID }) else {
+            throw BridgeError("A selected session is unavailable or still recording.")
+        }
+        var segmentsBySession: [UUID: [Segment]] = [:]
+        for source in sources {
+            segmentsBySession[source.id] = try store.segmentsForMerge(source.id)
+        }
+        let plan = try mergeSessions(sources: sources, segmentsBySession: segmentsBySession,
+                                     title: title, started: Date(), continuous: continuous)
+        try store.publishMerge(plan)
+        sessions.insert(plan.session, at: 0)
+        return plan.session
     }
 
     func edit(_ segment: Segment, of id: UUID, text: String?) {
@@ -325,6 +439,49 @@ final class AppModel: ObservableObject {
         } catch { report(error) }
     }
 
+    func installStreamingModel() async {
+        guard let store, activeID == nil, !isBusy else { return }
+        #if THAIBRIDGE_STREAMING
+        guard !captions.isRunning else {
+            error = "Stop live captions before changing the streaming model."
+            return
+        }
+        #endif
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.message = "Select the verified four-file Typhoon ASR Edge Streaming folder (edge-streaming-f32)."
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            _ = try await Task.detached { try EdgeStreamingModel.install(from: source, in: store.root) }.value
+            hasImportedStreamingModel = true
+            #if THAIBRIDGE_STREAMING
+            captions.managedPackURL = store.importedStreamingModel
+            captions.refreshPackSelection()
+            #endif
+            showFeedback("Typhoon ASR Edge Streaming verified and imported.", in: .models)
+        } catch { report(error) }
+    }
+
+    func removeStreamingModel() {
+        guard let store, activeID == nil, !isBusy else { return }
+        #if THAIBRIDGE_STREAMING
+        guard !captions.isRunning else {
+            error = "Stop live captions before removing the streaming model."
+            return
+        }
+        #endif
+        do {
+            try FileManager.default.removeItem(at: store.importedStreamingModel)
+            hasImportedStreamingModel = false
+            #if THAIBRIDGE_STREAMING
+            captions.refreshPackSelection()
+            #endif
+        } catch { report(error) }
+    }
+
     func shortcut(_ action: Shortcut) {
         if action == .bookmark { bookmark(); return }
         if action == .show {
@@ -359,3 +516,4 @@ final class AppModel: ObservableObject {
 
     private func report(_ error: Error) { self.error = error.localizedDescription }
 }
+

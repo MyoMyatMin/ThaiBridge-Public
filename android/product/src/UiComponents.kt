@@ -1,18 +1,22 @@
 package org.thaibridge.app
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.TextWatcher
@@ -21,10 +25,15 @@ import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.Switch
 import android.widget.TextView
 
 internal enum class ButtonStyle { PRIMARY, TONAL, OUTLINE, STOP, QUIET, HERO }
@@ -33,6 +42,290 @@ internal enum class MainTab(val id: String, val label: String, val icon: UiIcon)
     HOME("home", "Home", UiIcon.HOME),
     HISTORY("history", "History", UiIcon.HISTORY),
     SETTINGS("settings", "Settings", UiIcon.SETTINGS)
+}
+
+/** Monochrome 22 dp checkbox in a 48 dp touch target with CheckBox accessibility semantics. */
+internal class TbCheckBox(context: Context, private var palette: Palette) : View(context) {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var checked = false
+    private var focused = false
+    private var enabledState = true
+    private var onClick: (() -> Unit)? = null
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        isFocusable = true
+        isClickable = true
+        setOnClickListener { onClick?.invoke() }
+        setOnFocusChangeListener { _, hasFocus -> focused = hasFocus; invalidate() }
+        updateColors()
+    }
+
+    fun updatePalette(newPalette: Palette) {
+        palette = newPalette
+        updateColors()
+    }
+
+    private fun updateColors() {
+        val alpha = if (enabledState) 255 else 102
+        bgPaint.color = if (checked) palette.primary else palette.surface
+        bgPaint.alpha = alpha
+        borderPaint.color = if (checked) palette.primary else palette.muted
+        borderPaint.alpha = alpha
+        borderPaint.strokeWidth = Ui.dpF(context, 1.8f)
+        tickPaint.color = palette.onPrimary
+        tickPaint.alpha = alpha
+        tickPaint.strokeWidth = Ui.dpF(context, 2.2f)
+        focusPaint.color = palette.ink
+        focusPaint.strokeWidth = Ui.dpF(context, 2f)
+        invalidate()
+    }
+
+    fun setChecked(value: Boolean) {
+        if (checked != value) {
+            checked = value
+            updateColors()
+        }
+    }
+
+    fun isChecked(): Boolean = checked
+    fun setOnCheck(handler: () -> Unit) { onClick = handler }
+
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        enabledState = enabled
+        isClickable = enabled
+        isFocusable = enabled
+        updateColors()
+    }
+
+    override fun getAccessibilityClassName(): CharSequence = CheckBox::class.java.name
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = CheckBox::class.java.name
+        info.isCheckable = true
+        info.isChecked = checked
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val target = Ui.dp(context, 48)
+        setMeasuredDimension(resolveSize(target, widthMeasureSpec), resolveSize(target, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val size = Ui.dpF(context, 22f)
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = Ui.dpF(context, 7f)
+        val pad = Ui.dpF(context, 2f)
+        val rect = RectF(cx - size / 2f, cy - size / 2f, cx + size / 2f, cy + size / 2f)
+        canvas.drawRoundRect(rect, r, r, bgPaint)
+        canvas.drawRoundRect(rect, r, r, borderPaint)
+        if (checked) {
+            val tick = Path().apply {
+                moveTo(cx - size * 0.28f, cy)
+                lineTo(cx - size * 0.06f, cy + size * 0.24f)
+                lineTo(cx + size * 0.30f, cy - size * 0.22f)
+            }
+            canvas.drawPath(tick, tickPaint)
+        }
+        if (focused) {
+            val ring = RectF(cx - size / 2f - pad, cy - size / 2f - pad, cx + size / 2f + pad, cy + size / 2f + pad)
+            canvas.drawRoundRect(ring, r + pad, r + pad, focusPaint)
+        }
+    }
+}
+
+/** Monochrome 22 dp radio button with 10 dp inner dot in a 48 dp touch target. */
+internal class TbRadioButton(context: Context, private var palette: Palette) : View(context) {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var selectedState = false
+    private var focused = false
+    private var enabledState = true
+    private var onClick: (() -> Unit)? = null
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        isFocusable = true
+        isClickable = true
+        setOnClickListener { onClick?.invoke() }
+        setOnFocusChangeListener { _, hasFocus -> focused = hasFocus; invalidate() }
+        updateColors()
+    }
+
+    fun updatePalette(newPalette: Palette) {
+        palette = newPalette
+        updateColors()
+    }
+
+    private fun updateColors() {
+        val alpha = if (enabledState) 255 else 102
+        bgPaint.color = palette.surface
+        bgPaint.alpha = alpha
+        ringPaint.color = if (selectedState) palette.primary else palette.muted
+        ringPaint.alpha = alpha
+        ringPaint.strokeWidth = Ui.dpF(context, 1.8f)
+        dotPaint.color = palette.primary
+        dotPaint.alpha = alpha
+        focusPaint.color = palette.ink
+        focusPaint.strokeWidth = Ui.dpF(context, 2f)
+        invalidate()
+    }
+
+    override fun setSelected(selected: Boolean) {
+        super.setSelected(selected)
+        if (selectedState != selected) {
+            selectedState = selected
+            updateColors()
+        }
+    }
+
+    fun setOnSelect(handler: () -> Unit) { onClick = handler }
+
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        enabledState = enabled
+        isClickable = enabled
+        isFocusable = enabled
+        updateColors()
+    }
+
+    override fun getAccessibilityClassName(): CharSequence = RadioButton::class.java.name
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = RadioButton::class.java.name
+        info.isCheckable = true
+        info.isChecked = selectedState
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val target = Ui.dp(context, 48)
+        setMeasuredDimension(resolveSize(target, widthMeasureSpec), resolveSize(target, heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val size = Ui.dpF(context, 22f)
+        val cx = width / 2f
+        val cy = height / 2f
+        val pad = Ui.dpF(context, 2f)
+        canvas.drawCircle(cx, cy, size / 2f, bgPaint)
+        canvas.drawCircle(cx, cy, size / 2f, ringPaint)
+        if (selectedState) canvas.drawCircle(cx, cy, Ui.dpF(context, 5f), dotPaint)
+        if (focused) canvas.drawCircle(cx, cy, size / 2f + pad, focusPaint)
+    }
+}
+
+/** Monochrome 48 x 28 dp pill switch centered inside a 48 dp accessible tap height. */
+internal class TbSwitch(context: Context, private var palette: Palette) : View(context) {
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val focusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var checked = false
+    private var focused = false
+    private var enabledState = true
+    private var onClick: ((Boolean) -> Unit)? = null
+
+    init {
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+        isFocusable = true
+        isClickable = true
+        setOnClickListener {
+            checked = !checked
+            updateColors()
+            onClick?.invoke(checked)
+        }
+        setOnFocusChangeListener { _, hasFocus -> focused = hasFocus; invalidate() }
+        updateColors()
+    }
+
+    fun updatePalette(newPalette: Palette) {
+        palette = newPalette
+        updateColors()
+    }
+
+    private fun updateColors() {
+        val alpha = if (enabledState) 255 else 102
+        trackPaint.color = if (checked) palette.primary else palette.key
+        trackPaint.alpha = alpha
+        borderPaint.color = if (checked) palette.primary else palette.line
+        borderPaint.alpha = alpha
+        borderPaint.strokeWidth = Ui.dpF(context, 1f)
+        thumbPaint.color = if (checked) palette.onPrimary else palette.surface
+        thumbPaint.alpha = alpha
+        focusPaint.color = palette.ink
+        focusPaint.strokeWidth = Ui.dpF(context, 2f)
+        invalidate()
+    }
+
+    fun setChecked(value: Boolean) {
+        if (checked != value) {
+            checked = value
+            updateColors()
+        }
+    }
+
+    fun isChecked(): Boolean = checked
+    fun setOnCheck(handler: (Boolean) -> Unit) { onClick = handler }
+
+    override fun setEnabled(enabled: Boolean) {
+        super.setEnabled(enabled)
+        enabledState = enabled
+        isClickable = enabled
+        isFocusable = enabled
+        updateColors()
+    }
+
+    override fun getAccessibilityClassName(): CharSequence = Switch::class.java.name
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = Switch::class.java.name
+        info.isCheckable = true
+        info.isChecked = checked
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(
+            resolveSize(Ui.dp(context, 48), widthMeasureSpec),
+            resolveSize(Ui.dp(context, 48), heightMeasureSpec)
+        )
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val cy = height / 2f
+        val trackH = Ui.dpF(context, 28f)
+        val top = cy - trackH / 2f
+        val bottom = cy + trackH / 2f
+        val r = trackH / 2f
+        val inset = Ui.dpF(context, 1f)
+        val trackRect = RectF(inset, top + inset, w - inset, bottom - inset)
+        canvas.drawRoundRect(trackRect, r, r, trackPaint)
+        canvas.drawRoundRect(trackRect, r, r, borderPaint)
+        val thumbR = Ui.dpF(context, 10f)
+        val thumbX = if (checked) w - r else r
+        canvas.drawCircle(thumbX, cy, thumbR, thumbPaint)
+        if (focused) {
+            val ring = RectF(0f, top, w, bottom)
+            canvas.drawRoundRect(ring, r, r, focusPaint)
+        }
+    }
 }
 
 internal object Ui {
@@ -62,6 +355,18 @@ internal object Ui {
     fun reducedMotion(context: Context): Boolean = runCatching {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
     }.getOrDefault(false)
+
+    /** Enforces high-contrast monochrome text selection highlight & handles in Light and Dark mode. */
+    fun applySelectionTheme(view: TextView, palette: Palette) {
+        view.highlightColor = if (palette.isDark) Color.argb(96, 244, 244, 244) else Color.argb(56, 20, 20, 20)
+        if (Build.VERSION.SDK_INT >= 29) {
+            val tint = palette.primary
+            view.textSelectHandle?.mutate()?.let { it.setTint(tint); view.setTextSelectHandle(it) }
+            view.textSelectHandleLeft?.mutate()?.let { it.setTint(tint); view.setTextSelectHandleLeft(it) }
+            view.textSelectHandleRight?.mutate()?.let { it.setTint(tint); view.setTextSelectHandleRight(it) }
+            view.textCursorDrawable?.mutate()?.let { it.setTint(tint); view.textCursorDrawable = it }
+        }
+    }
 
     fun text(
         context: Context,
@@ -312,6 +617,7 @@ internal object Ui {
                 setPadding(0, dp(context, 10), 0, dp(context, 10))
                 setText(initial)
                 setSelection(initial.length)
+                applySelectionTheme(this, palette)
             }
             addView(edit, LinearLayout.LayoutParams(0, -2, 1f))
             clearBtn = iconButton(context, palette, UiIcon.CLEAR, "Clear search", palette.muted) {
@@ -342,6 +648,110 @@ internal object Ui {
                 setSpan(ForegroundColorSpan(palette.highlightFg), r.first, r.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             }
         }
+    }
+
+    /** Themed alert dialog builder (always via widgetContext so Light/Dark apply). */
+    fun dialog(context: Context, palette: Palette): AlertDialog.Builder =
+        AlertDialog.Builder(UiTheme.widgetContext(context, palette))
+
+    fun checkBox(
+        context: Context,
+        palette: Palette,
+        checked: Boolean,
+        contentDescription: String,
+        onClick: () -> Unit
+    ): TbCheckBox = TbCheckBox(context, palette).apply {
+        setChecked(checked)
+        this.contentDescription = contentDescription
+        setOnCheck(onClick)
+    }
+
+    fun radioButton(
+        context: Context,
+        palette: Palette,
+        selected: Boolean,
+        contentDescription: String,
+        onClick: () -> Unit
+    ): TbRadioButton = TbRadioButton(context, palette).apply {
+        isSelected = selected
+        this.contentDescription = contentDescription
+        setOnSelect(onClick)
+    }
+
+    fun switchControl(
+        context: Context,
+        palette: Palette,
+        checked: Boolean,
+        contentDescription: String,
+        onClick: (Boolean) -> Unit
+    ): TbSwitch = TbSwitch(context, palette).apply {
+        setChecked(checked)
+        this.contentDescription = contentDescription
+        setOnCheck(onClick)
+    }
+
+    /** Styled text input with label-above pattern, focus border, and accessible labelFor. */
+    fun inputField(
+        context: Context,
+        palette: Palette,
+        label: String?,
+        hint: String,
+        initial: String,
+        singleLine: Boolean = true,
+        minLines: Int = 1,
+        maxLines: Int = 1,
+        onTextChange: ((String) -> Unit)? = null
+    ): Pair<LinearLayout, EditText> {
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(context, 8))
+        }
+        val editId = View.generateViewId()
+        if (label != null) {
+            container.addView(text(context, label, 12f, palette.muted, bold = true).apply {
+                labelFor = editId
+                setPadding(0, 0, 0, dp(context, 5))
+            })
+        }
+        val radius = dpF(context, 13f)
+        val strokePx = maxOf(1, dp(context, 1))
+        val focusStrokePx = dp(context, 2)
+        val edit = EditText(UiTheme.widgetContext(context, palette)).apply {
+            id = editId
+            setHint(hint)
+            setHintTextColor(palette.muted)
+            setTextColor(palette.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            background = roundedBox(palette.surface, palette.line, strokePx, radius)
+            minimumHeight = dp(context, 46)
+            setPadding(dp(context, 13), dp(context, 10), dp(context, 13), dp(context, 10))
+            setText(initial)
+            if (singleLine) isSingleLine = true
+            setMinLines(minLines)
+            setMaxLines(maxLines)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                if (singleLine) 0 else InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+            setOnFocusChangeListener { _, hasFocus ->
+                background = roundedBox(
+                    palette.surface,
+                    if (hasFocus) palette.ink else palette.line,
+                    if (hasFocus) focusStrokePx else strokePx,
+                    radius
+                )
+            }
+            applySelectionTheme(this, palette)
+        }
+        container.addView(edit, LinearLayout.LayoutParams(-1, -2))
+        onTextChange?.let { callback ->
+            edit.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) { callback(s?.toString().orEmpty()) }
+            })
+        }
+        return container to edit
     }
 }
 

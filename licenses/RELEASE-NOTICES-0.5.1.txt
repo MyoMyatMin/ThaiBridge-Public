@@ -1,0 +1,18 @@
+ThaiBridge 0.5.1 Public Preview (BYOM) third-party notice index
+(macOS 0.5.1 BYOM DMG, build 11; Android 0.5.1 BYOM APK, versionCode 12)
+
+- Public 0.5.1 BYOM distribution excludes all Typhoon ASR model weights from
+  public installers, ZIP archives, and source snapshots. Users prepare
+  Typhoon ASR Edge (batch) and Typhoon ASR Edge Streaming locally from official
+  upstream sources via tools/prepare-models.py.
+- THIRD-PARTY-NOTICES.txt and MODELS-CC-BY-SA-4.0.txt retain reference
+  attribution and CC BY-SA 4.0 / OpenTyphoon (https://opentyphoon.ai/tac)
+  notices for locally prepared Typhoon models and the Apache-2.0 Typhoon Rust
+  inference engine.
+- MODELS-OPENAI-MIT.txt and ANDROID-NOTICES.txt cover the optional MIT-licensed
+  Whisper Base Q5_1 archive, whisper.cpp/ggml (MIT), Kotlin stdlib (Apache-2.0),
+  and Android NDK 28.2.13676358 (r28c) runtime notices (runtime/ndk-r28c/).
+- runtime/rust-licenses.tsv and runtime/rust-crates/ record target dependency
+  declarations and upstream licenses for Android and Apple Silicon ARM64 builds,
+  including sha2 0.11.0, digest 0.11.3, and cpufeatures 0.3.0 (MIT OR Apache-2.0).
+  RUST-STANDARD-LIBRARY.html covers the Rust standard library.

@@ -113,3 +113,4 @@ final class ShortcutRegistry: ObservableObject {
         "5": kVK_ANSI_5, "6": kVK_ANSI_6, "7": kVK_ANSI_7, "8": kVK_ANSI_8, "9": kVK_ANSI_9
     ]
 }
+

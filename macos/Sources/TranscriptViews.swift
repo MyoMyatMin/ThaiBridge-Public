@@ -119,9 +119,9 @@ struct TranscriptWorkspace: View {
                     Text(sessionDisplayTitle(session))
                         .font(.system(size: 23, weight: .semibold)).tracking(-0.35)
                         .lineLimit(2).accessibilityAddTraits(.isHeader)
-                    Text("\(session.source)  ·  \(session.modelID == EdgeModel.id ? EdgeModel.name : session.modelID)")
+                    Text("\(session.source)  ·  \(session.modelName)")
                         .font(.callout).foregroundStyle(.secondary)
-                        .help("\(session.engine)\nModel \(session.modelVersion)")
+                        .help(session.modelDetails)
                 }
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 4) {
@@ -306,7 +306,14 @@ struct TranscriptWorkspace: View {
             HStack(spacing: 7) {
                 Text(segment.timestamp).font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
-                if segment.edited != nil && !showOriginal { StatusPill(text: "Edited") }
+                if let origin = segment.origin {
+                    Text(origin.model.name).font(.caption).foregroundStyle(.secondary)
+                        .help("Source \(origin.sessionID.uuidString), segment \(origin.segmentID), \(origin.timestamp)\n\(origin.model.details)")
+                }
+                if !showOriginal {
+                    if segment.edited != nil { StatusPill(text: "Edited") }
+                    else if segment.boosted != nil { StatusPill(text: "Keyword boost") }
+                }
                 Spacer(minLength: 5)
                 Button {
                     let copySegment = showOriginal
@@ -346,7 +353,7 @@ struct TranscriptWorkspace: View {
         panel.nameFieldStringValue = "\(name.replacingOccurrences(of: "/", with: "-")).\(markdown ? "md" : "txt")"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let heading = markdown ? "# \(name)\n\n" : "\(name)\n"
-        let metadata = "\(sessionDate(session.started)) · \(session.source)\n\(session.engine)\nModel \(session.modelVersion)\n"
+        let metadata = "\(sessionDate(session.started)) · \(session.source)\n\(session.modelDetails)\n"
         let bookmarks = session.bookmarks.map { "Bookmark \(clockTime($0.frame))" }.joined(separator: "\n")
         let body = [metadata, session.issue ?? "", bookmarks, Handoff.format(segments)]
             .filter { !$0.isEmpty }.joined(separator: "\n\n")
@@ -430,3 +437,4 @@ private struct SelectableText: NSViewRepresentable {
         }
     }
 }
+

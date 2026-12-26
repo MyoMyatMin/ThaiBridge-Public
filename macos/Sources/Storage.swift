@@ -14,39 +14,117 @@ struct EdgeModel {
     static let name = "Typhoon ASR Edge"
     static let version = "da33d5b3ddb219e9151baf2b4429dfe50cfdc0f8"
     static let runtime = "Typhoon Rust @ 0974c697eea4070981d3eb13adced1e06113a1d3"
-    static let files = [
-        "config.json": "b4db5767e8d2b81215966e0676901c3c0c0ca3b3f27a33072b136ea36b627419",
-        "model.safetensors": "b8c0092a3bc1a9f900614ca077f8dcd625c1649949f48cfe739498ee91c13306",
-        "tokenizer.json": "2468eed7cc48d209e2d1afb5c8a18a234321107766a6893d538672091e5f46ea",
-        "vocab.json": "c524fa728033dd2c1d88dbecda90706582eabbb28b4370a41381cd2705c7dfdc"
+    static let files: [String: (bytes: Int, sha256: String)] = [
+        "config.json": (1_330, "b4db5767e8d2b81215966e0676901c3c0c0ca3b3f27a33072b136ea36b627419"),
+        "model.safetensors": (132_748_060, "b8c0092a3bc1a9f900614ca077f8dcd625c1649949f48cfe739498ee91c13306"),
+        "tokenizer.json": (46_585, "2468eed7cc48d209e2d1afb5c8a18a234321107766a6893d538672091e5f46ea"),
+        "vocab.json": (29_149, "c524fa728033dd2c1d88dbecda90706582eabbb28b4370a41381cd2705c7dfdc")
+    ]
+    static let optionalVerifiers: [String: (bytes: Int, sha256: String)] = [
+        "kws_verifier.json": (500_036, "22b68627adc75ccf83ff733207ee148157691cd431fd9befbca1a81e939da9c8"),
+        "kws_verifier_stage1.json": (498_012, "da6fdacba778683f2686534b48d2394e6bb455def9b8dfb8ce7d629abfcc5d41")
     ]
     static var bundled: URL? {
         guard let directory = Bundle.main.resourceURL?.appendingPathComponent("Edge"),
-              FileManager.default.fileExists(atPath: directory.appendingPathComponent("model.safetensors").path)
+              hasCompleteFiles(directory)
         else { return nil }
         return directory
     }
 
-    static func verify(_ directory: URL) throws {
-        for (name, checksum) in files {
+    static func hasCompleteFiles(_ directory: URL) -> Bool {
+        let fm = FileManager.default
+        return files.keys.allSatisfy { name in
             let url = directory.appendingPathComponent(name)
-            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                throw BridgeError("Missing model file: \(name)")
-            }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            var hash = SHA256()
-            while let block = try handle.read(upToCount: 1_048_576), !block.isEmpty {
-                hash.update(data: block)
-            }
-            let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
-            guard actual == checksum else { throw BridgeError("Model checksum did not match: \(name)") }
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true && fm.isReadableFile(atPath: url.path)
+        }
+    }
+
+    static func hasKeywordVerifiers(_ directory: URL) -> Bool {
+        let fm = FileManager.default
+        return optionalVerifiers.keys.allSatisfy { name in
+            let url = directory.appendingPathComponent(name)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true && fm.isReadableFile(atPath: url.path)
+        }
+    }
+
+    static func verify(_ directory: URL) throws {
+        // Detect accidental selection of a streaming model folder before generic mismatch errors.
+        let cfgURL = directory.appendingPathComponent("config.json")
+        if let cfgDigest = try? sha256OfRegularFile(cfgURL),
+           cfgDigest.sha256 == EdgeStreamingModel.files["config.json"]?.sha256 {
+            throw BridgeError("This folder contains Typhoon ASR Edge Streaming, not batch Typhoon ASR Edge. Import it under Streaming Model instead.")
+        }
+        for (name, spec) in files.sorted(by: { $0.key < $1.key }) {
+            try verifySingleFile(directory.appendingPathComponent(name), name: name, expectedBytes: spec.bytes, expectedSHA256: spec.sha256)
         }
     }
 
     static func install(from directory: URL, in root: URL) throws -> URL {
+        try verify(directory)
         let staged = root.appendingPathComponent(".model-\(UUID().uuidString)")
         let destination = root.appendingPathComponent("Edge")
+        try LocalStore.privateDirectory(staged)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        for name in files.keys {
+            try FileManager.default.copyItem(at: directory.appendingPathComponent(name),
+                                             to: staged.appendingPathComponent(name))
+        }
+        // Optionally import verified acoustic keyword verifiers when present alongside the model.
+        if hasKeywordVerifiers(directory) {
+            for (name, spec) in optionalVerifiers.sorted(by: { $0.key < $1.key }) {
+                let src = directory.appendingPathComponent(name)
+                try verifySingleFile(src, name: name, expectedBytes: spec.bytes, expectedSHA256: spec.sha256)
+                try FileManager.default.copyItem(at: src, to: staged.appendingPathComponent(name))
+            }
+        }
+        try verify(staged)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
+        } else {
+            try FileManager.default.moveItem(at: staged, to: destination)
+        }
+        return destination
+    }
+}
+
+struct EdgeStreamingModel {
+    static let id = "typhoon-asr-edge-streaming"
+    static let name = "Typhoon ASR Edge Streaming"
+    static let version = "caca4873fdc8348e9cc6cac89d1090358510f2fb"
+    static let runtime = "Typhoon Rust @ 0974c697eea4070981d3eb13adced1e06113a1d3"
+    static let files: [String: (bytes: Int, sha256: String)] = [
+        "config.json": (5_383, "0acb316e4b331b68b524df9c1317d16cac98c64a61e44e9e94993df6abf85791"),
+        "model.safetensors": (133_010_220, "0cd47396198fd854df9e51dae7e9bdab4fb5f0de9686c870f842f13dfa8c04e7"),
+        "tokenizer.json": (46_585, "2468eed7cc48d209e2d1afb5c8a18a234321107766a6893d538672091e5f46ea"),
+        "vocab.json": (29_149, "c524fa728033dd2c1d88dbecda90706582eabbb28b4370a41381cd2705c7dfdc")
+    ]
+
+    static func hasCompleteFiles(_ directory: URL) -> Bool {
+        let fm = FileManager.default
+        return files.keys.allSatisfy { name in
+            let url = directory.appendingPathComponent(name)
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else { return false }
+            return values.isRegularFile == true && values.isSymbolicLink != true && fm.isReadableFile(atPath: url.path)
+        }
+    }
+
+    static func verify(_ directory: URL) throws {
+        let cfgURL = directory.appendingPathComponent("config.json")
+        if let cfgDigest = try? sha256OfRegularFile(cfgURL),
+           cfgDigest.sha256 == EdgeModel.files["config.json"]?.sha256 {
+            throw BridgeError("This folder contains batch Typhoon ASR Edge, not Typhoon ASR Edge Streaming. Import it under Batch Model instead.")
+        }
+        for (name, spec) in files.sorted(by: { $0.key < $1.key }) {
+            try verifySingleFile(directory.appendingPathComponent(name), name: name, expectedBytes: spec.bytes, expectedSHA256: spec.sha256)
+        }
+    }
+
+    static func install(from directory: URL, in root: URL) throws -> URL {
+        try verify(directory)
+        let staged = root.appendingPathComponent(".streaming-model-\(UUID().uuidString)")
+        let destination = root.appendingPathComponent("EdgeStreaming")
         try LocalStore.privateDirectory(staged)
         defer { try? FileManager.default.removeItem(at: staged) }
         for name in files.keys {
@@ -63,25 +141,99 @@ struct EdgeModel {
     }
 }
 
+private func sha256OfRegularFile(_ url: URL) throws -> (bytes: Int, sha256: String) {
+    let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+    guard values.isRegularFile == true, values.isSymbolicLink != true else {
+        throw BridgeError("Not a regular model file: \(url.lastPathComponent)")
+    }
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    var hash = SHA256()
+    var total = 0
+    while let block = try handle.read(upToCount: 1_048_576), !block.isEmpty {
+        total += block.count
+        hash.update(data: block)
+    }
+    let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+    return (total, digest)
+}
+
+private func verifySingleFile(_ url: URL, name: String, expectedBytes: Int, expectedSHA256: String) throws {
+    guard FileManager.default.fileExists(atPath: url.path) else {
+        throw BridgeError("Missing model file: \(name)")
+    }
+    let actual = try sha256OfRegularFile(url)
+    guard actual.bytes == expectedBytes else {
+        throw BridgeError("Model file is corrupted or incompatible: \(name) (expected \(expectedBytes) bytes, got \(actual.bytes)).")
+    }
+    guard actual.sha256 == expectedSHA256 else {
+        throw BridgeError("Model file is corrupted or incompatible: \(name) (SHA-256 mismatch).")
+    }
+}
+
+struct EdgeRecognition {
+    let original: String
+    var boosted: String?
+}
+
+func validKeywordList(_ list: String) -> Bool {
+    guard list.utf16.count <= 8192, !list.contains("\0") else { return false }
+    let lines = list.split(whereSeparator: \.isNewline).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    return lines.count <= 64 && lines.allSatisfy { line in
+        let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        let forms = [parts[0]] + (parts.count == 2 ? parts[1].split(separator: "|", omittingEmptySubsequences: false) : [])
+        return forms.count <= 4 && forms.allSatisfy {
+            let form = $0.trimmingCharacters(in: .whitespaces)
+            return !form.isEmpty && form.unicodeScalars.count <= 120
+        }
+    }
+}
+
 final class EdgeDecoder: @unchecked Sendable {
     private let handle: UnsafeMutableRawPointer
-    init(directory: URL) throws {
+    private let keywords: UnsafeMutableRawPointer?
+    init(directory: URL, keywordList: String = "", verifierDirectory: URL? = nil) throws {
         guard let model = directory.path.withCString({ tb_open($0) }) else {
             throw BridgeError("Typhoon could not load the local model.")
         }
+        if keywordList.isEmpty {
+            keywords = nil
+        } else {
+            guard validKeywordList(keywordList),
+                  let verifierDirectory,
+                  let entries = verifierDirectory.path.withCString({ path in
+                      keywordList.withCString { tb_keywords_open(model, path, $0) }
+                  }) else {
+                tb_close(model)
+                throw BridgeError("Edge keyword list or acoustic verifiers could not be loaded.")
+            }
+            keywords = entries
+        }
         handle = model
     }
-    deinit { tb_close(handle) }
 
-    func decode(_ data: Data) throws -> String {
+    deinit {
+        if let keywords { tb_keywords_close(keywords) }
+        tb_close(handle)
+    }
+
+    func decode(_ data: Data) throws -> String { try recognize(data).original }
+
+    func recognize(_ data: Data) throws -> EdgeRecognition {
+        var boosted: UnsafeMutablePointer<CChar>?
         let result = data.withUnsafeBytes { raw -> UnsafeMutablePointer<CChar>? in
-            guard !raw.isEmpty else { return nil }
+            guard !raw.isEmpty, raw.count.isMultiple(of: 2) else { return nil }
             // Data does not promise Int16 alignment. Copy into typed storage before crossing FFI.
             var pcm = [Int16](repeating: 0, count: raw.count / 2)
             pcm.withUnsafeMutableBytes { $0.copyBytes(from: raw) }
-            return pcm.withUnsafeBufferPointer { tb_pcm(handle, $0.baseAddress, $0.count) }
+            return pcm.withUnsafeBufferPointer {
+                if let keywords { return tb_pcm_keywords(handle, $0.baseAddress, $0.count, keywords, &boosted) }
+                return tb_pcm(handle, $0.baseAddress, $0.count)
+            }
         }
-        return try text(result)
+        // Consume both native buffers even if decoding the original fails.
+        let suggestion = try boosted.map { try text($0) }
+        return EdgeRecognition(original: try text(result), boosted: suggestion)
     }
 
     func decode(wav path: String) throws -> String {
@@ -125,9 +277,25 @@ struct Session: Identifiable, Codable {
     var cursor = 0
     var bookmarks: [Bookmark] = []
     var issue: String?
+    var mergedSources: [UUID]?
+    var mergedModels: [TranscriptModel]?
+
+    var modelName: String {
+        if let mergedModels, mergedModels.count > 1 { return "Mixed models" }
+        return TranscriptModel(self).name
+    }
+
+    var modelDetails: String {
+        if let mergedModels { return mergedModels.map(\.details).joined(separator: "\n") }
+        return TranscriptModel(self).details
+    }
+
+    var modelSearchText: String {
+        ([modelName] + (mergedModels ?? []).map(\.name)).joined(separator: " ")
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, started, source, modelID, modelVersion, engine, status, frames, cursor, bookmarks, issue
+        case id, title, started, source, modelID, modelVersion, engine, status, frames, cursor, bookmarks, issue, mergedSources, mergedModels
     }
 
     init(title: String, source: String) {
@@ -138,6 +306,39 @@ struct Session: Identifiable, Codable {
 
 }
 
+struct TranscriptModel: Codable, Hashable {
+    let id: String
+    let version: String
+    let engine: String
+
+    init(_ session: Session) {
+        id = session.modelID
+        version = session.modelVersion
+        engine = session.engine
+    }
+
+    var name: String {
+        switch id {
+        case EdgeModel.id: return EdgeModel.name
+        case "typhoon-asr-edge-streaming": return "Typhoon Edge Streaming"
+        case "unknown": return "Unknown model"
+        default: return id
+        }
+    }
+
+    var details: String { "\(name) · Model \(version) · \(engine)" }
+}
+
+struct SegmentOrigin: Codable, Equatable {
+    let sessionID: UUID
+    let segmentID: Int
+    let start: Int
+    let end: Int
+    let model: TranscriptModel
+
+    var timestamp: String { "\(clockTime(start))–\(clockTime(end))" }
+}
+
 struct Segment: Identifiable, Codable, Equatable {
     let id: Int
     let start: Int
@@ -145,7 +346,9 @@ struct Segment: Identifiable, Codable, Equatable {
     let original: String
     var edited: String? = nil
     var failure: String? = nil
-    var text: String { failure.map { "[Transcription unavailable: \($0)]" } ?? edited ?? original }
+    var boosted: String? = nil
+    var origin: SegmentOrigin? = nil
+    var text: String { failure.map { "[Transcription unavailable: \($0)]" } ?? edited ?? boosted ?? original }
     var timestamp: String { "\(clockTime(start))–\(clockTime(end))" }
 }
 
@@ -178,6 +381,10 @@ struct LocalStore: Sendable {
         root.appendingPathComponent("Edge", isDirectory: true)
     }
 
+    var importedStreamingModel: URL {
+        root.appendingPathComponent("EdgeStreaming", isDirectory: true)
+    }
+
     func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
     func pending(_ id: UUID) -> URL { folder(id).appendingPathComponent("pending", isDirectory: true) }
     func begin(_ session: Session) throws {
@@ -197,6 +404,13 @@ struct LocalStore: Sendable {
 
     func segments(_ id: UUID) throws -> [Segment] {
         try readSegments(id).segments
+    }
+
+    func segmentsForMerge(_ id: UUID) throws -> [Segment] {
+        let saved = try readSegments(id)
+        guard !saved.damaged else { throw BridgeError("A selected session has unreadable transcript sections.") }
+        guard !saved.segments.isEmpty else { throw BridgeError("A selected session has no saved transcript segments.") }
+        return saved.segments
     }
 
     private func readSegments(_ id: UUID) throws -> (segments: [Segment], damaged: Bool) {
@@ -226,6 +440,15 @@ struct LocalStore: Sendable {
         var sessions: [Session] = []
         var warnings = 0
         for dir in folders {
+            let name = dir.lastPathComponent
+            if name.hasPrefix(".merge-"), let id = UUID(uuidString: String(name.dropFirst(7))),
+               name == ".merge-\(id.uuidString)",
+               let values = try? dir.resourceValues(forKeys: keys),
+               values.isDirectory == true, values.isSymbolicLink != true {
+                do { try FileManager.default.removeItem(at: dir) }
+                catch { warnings += 1 }
+                continue
+            }
             guard let id = UUID(uuidString: dir.lastPathComponent),
                   dir.lastPathComponent == id.uuidString,
                   let values = try? dir.resourceValues(forKeys: keys),

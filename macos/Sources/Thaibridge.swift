@@ -29,6 +29,14 @@ struct ThaiBridgeApp: App {
                 .onAppear {
                     shortcuts.onAction = { [weak model] in model?.shortcut($0) }
                     delegate.model = model
+                    #if THAIBRIDGE_STREAMING
+                    model.captions.refreshAppearance()
+                    #endif
+                }
+                .onChange(of: appearance) { _, _ in
+                    #if THAIBRIDGE_STREAMING
+                    model.captions.refreshAppearance()
+                    #endif
                 }
         }
         .defaultSize(width: 1120, height: 750)
@@ -40,6 +48,13 @@ struct ThaiBridgeApp: App {
                 Button("Pause") { Task { await model.pause() } }.disabled(model.active?.status != .recording)
                 Button("Resume") { Task { await model.resume() } }.disabled(model.active?.status != .paused)
                 Button("Stop") { Task { await model.stop() } }.disabled(model.activeID == nil)
+                #if THAIBRIDGE_STREAMING
+                Divider()
+                Button("Live Captions") { model.startLiveCaptions() }
+                    .disabled(model.activeID != nil || model.isBusy || model.selectedSource == nil || model.captions.isRunning)
+                Button("Stop Live Captions") { model.captions.stop() }
+                    .disabled(!model.captions.isRunning)
+                #endif
                 Divider()
                 Button("Add Bookmark") { model.bookmark() }.disabled(model.activeID == nil)
                 Button("Show ThaiBridge") { NSApp.activate(ignoringOtherApps: true); NSApp.windows.first?.makeKeyAndOrderFront(nil) }
@@ -74,3 +89,4 @@ enum Page: String, CaseIterable, Identifiable {
         }
     }
 }
+

@@ -20,7 +20,9 @@ internal class Microphone(
     @Synchronized fun resume() { if (requested == "Paused") requested = "Recording" }
     @Synchronized override fun stop() { requested = "Stopped" }
 
-    override fun record(sink: FrameSink) {
+    override fun record(sink: FrameSink) = recordFrames(sink)
+
+    fun recordFrames(sink: MicrophoneFrames) {
         check(storage.usableSpace >= 1536L * 1024 * 1024) { "At least 1.5 GiB free is required before capture." }
         try {
             while (requested != "Stopped") {
@@ -42,7 +44,7 @@ internal class Microphone(
     }
 
     @SuppressLint("MissingPermission")
-    private fun readSegment(sink: FrameSink) {
+    private fun readSegment(sink: MicrophoneFrames) {
         val minimum = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(minimum > 0) { "Microphone format unavailable." }
         val audio = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)

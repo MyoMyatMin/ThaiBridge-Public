@@ -27,6 +27,8 @@ crate="$source/engine/crates/typhoon-asr"
 cmp -s "$root/prototype/wo002b1/native/edge.rs" "$crate/src/thaibridge_ffi.rs" ||
   cp "$root/prototype/wo002b1/native/edge.rs" "$crate/src/thaibridge_ffi.rs"
 grep -q '^mod thaibridge_ffi;$' "$crate/src/lib.rs" || printf '\nmod thaibridge_ffi;\n' >> "$crate/src/lib.rs"
+cp "$root/android/product/native/edge_keywords.rs" "$crate/src/thaibridge_keywords.rs"
+grep -q '^mod thaibridge_keywords;$' "$crate/src/lib.rs" || printf '\nmod thaibridge_keywords;\n' >> "$crate/src/lib.rs"
 remap_flags=$(printf '%s\037%s\037%s\037%s' \
   --remap-path-prefix "$cargo_cache=./cargo" --remap-path-prefix "$root=./thaibridge")
 CARGO_ENCODED_RUSTFLAGS="$remap_flags" CARGO_HOME="$cargo_cache" CARGO_TARGET_DIR="$build/rust" \
@@ -36,14 +38,15 @@ CARGO_ENCODED_RUSTFLAGS="$remap_flags" CARGO_HOME="$cargo_cache" CARGO_TARGET_DI
 "$llvm/aarch64-linux-android28-clang" -shared -fPIC "-ffile-prefix-map=$root=./thaibridge" \
   -Wall -Wextra -Werror -Wl,--exclude-libs,ALL,-z,max-page-size=16384 \
   -o "$output/libthaibridge_edge.so" "$root/prototype/wo002b1/native/jni.c" \
+  "$root/android/product/native/edge_keywords_jni.c" \
   "$build/rust/$target/release/libtyphoon_asr.a" -ldl -lm -llog
 
 archives="$build/whisper"
 "$cmake/cmake" -S "$whisper" -B "$archives" -G Ninja \
   -DCMAKE_MAKE_PROGRAM="$cmake/ninja" -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 -DCMAKE_BUILD_TYPE=Release \
-  "-DCMAKE_C_FLAGS=-ffile-prefix-map=\"$root\"=./thaibridge" \
-  "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=\"$root\"=./thaibridge" \
+  "-DCMAKE_C_FLAGS=-ffile-prefix-map=\"$root\"=./thaibridge -ffile-prefix-map=\"$ndk\"=./ndk" \
+  "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=\"$root\"=./thaibridge -ffile-prefix-map=\"$ndk\"=./ndk" \
   -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_BLAS=OFF -DGGML_LLAMAFILE=OFF \
   -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_BUILD_TESTS=OFF
 "$cmake/cmake" --build "$archives" --target whisper --parallel "$jobs"

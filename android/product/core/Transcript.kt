@@ -118,6 +118,11 @@ internal fun exportTimestampedTranscript(meeting: Meeting, segments: List<Transc
         add("Weights revision" to meeting.model.version)
         add("Engine" to meeting.model.engine)
         add("Decoder profile" to meeting.model.profile)
+        if (segments.any { it.origin != null }) {
+            segments.mapNotNull { it.model }.distinct().forEach {
+                add("Contributing model" to "${it.id} · ${it.version} · ${it.engine} · ${it.profile}")
+            }
+        }
     }
     return buildString {
         if (markdown) append("# ")
@@ -135,6 +140,9 @@ internal fun exportTimestampedTranscript(meeting: Meeting, segments: List<Transc
             nonEmpty.forEachIndexed { idx, seg ->
                 if (idx > 0) appendLine()
                 if (markdown) appendLine("### ${seg.timeRange()}") else appendLine("[${seg.timeRange()}]")
+                seg.origin?.let {
+                    appendLine("Source: ${it.sessionId} · section ${it.sequence} · ${formatTimestamp(it.firstFrame)} · ${seg.model?.id.orEmpty()}")
+                }
                 appendLine(seg.effectiveText)
             }
         }
@@ -208,3 +216,4 @@ internal fun recordingPresentation(state: String, busy: Boolean): RecordingPrese
 
 internal fun pendingSeconds(pendingFrames: Long): Int =
     if (pendingFrames <= 0L) 0 else ((pendingFrames + RATE - 1L) / RATE).toInt()
+

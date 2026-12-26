@@ -1,0 +1,28 @@
+# ThaiBridge 0.5.1 Public Preview (BYOM) Release Notes
+
+This prerelease updates public distribution from **0.3.0 Public Preview 1** to a **Bring Your Own Model (BYOM)** architecture at **0.5.1 Public Preview**:
+
+- **macOS (`0.5.1` BYOM):** `ThaiBridge-0.5.1-macos.dmg` (`build 11`, bundle `org.thaibridge.macos.preview`, Apple Silicon macOS 15+, ad-hoc signed / unnotarized, **2.21 MiB** — zero bundled Typhoon weights and zero embedded keyword classifier assets). Preserves existing sessions, preferences, and imported models on upgrade.
+- **Android (`0.5.1` BYOM):** `thaibridge-0.5.1-preview.1.apk` (`versionCode = 12`, package `org.thaibridge.app`, signed with the original 0.3 release certificate, zero `INTERNET` permission, **~7.3 MiB** — zero Typhoon weights, zero bundled keyword verifier assets, path-remapped & symbol-stripped native libraries). Preserves existing sessions, edits, vocabulary, preferences, and imported models on upgrade.
+- **Local Model Preparation Tool (`tools/prepare-models.py`):** Converts official pinned upstream Typhoon ASR Edge (batch) and Typhoon ASR Edge Streaming checkpoints locally using the pinned upstream exporter, verifies all output SHA-256 checksums, and never downloads silently.
+
+Batch **Typhoon ASR Edge** remains the default meeting transcription model on both platforms once imported.
+
+## Highlights Since Public 0.3.0 Preview 1
+
+- **Bring Your Own Model (BYOM) Public Distribution:** Public installers and release archives no longer redistribute Typhoon model weights. macOS `0.5.1` adds full in-app setup guidance when models are missing, verified SHA-256 import and private storage for both batch Edge and streaming Edge models, cross-model/corrupted-file rejection, and upgrade preservation.
+- **Local Model Preparation Tool (`tools/prepare-models.py`):** Reuses pinned `pongib/typhoon-asr-inference@0974c697` `export_weights.py`, supports already downloaded `.nemo` checkpoints or explicitly user-confirmed downloads, verifies exact output manifests, and writes attribution, license, and checksum files outside the 4-file import folder.
+- **Keyword Boosting & Custom Vocabulary Manager:** Unified format `Keyword = pronunciation1 | pronunciation2 | pronunciation3` (up to 64 entries, 3 pronunciations per keyword, Unicode NFC validation), bulk paste, `.txt` import with conflict preview before saving, and `.txt` export. Applies to new batch Typhoon ASR Edge sessions while preserving original ASR output. *(Public BYOM builds on both macOS and Android do not bundle acoustic keyword verifiers; users who want verified boosting can prepare them locally via `tools/prepare-models.py batch --with-keyword-verifiers` and import them locally. Both apps clearly indicate when keyword boosting is unavailable.)*
+- **VAD & Adaptive Segmentation:** Shared native energy-based Voice Activity Detection reduces silence hallucinations and segments long recordings at natural speech boundaries.
+- **Transcript Merging:** Combine multiple saved sessions in chronological order on both Android and macOS while preserving source session references.
+- **macOS Floating Live Captions:** Opt-in, non-activating always-on-top monochrome overlay over ScreenCaptureKit application audio (`960 ms` look-ahead default) with **Transcript** and **Compact** modes, adjustable text size (`14–40 pt`), **Copy all**, explicit **Send to** (`ChatGPT`, `Gemini`, `Copy with prompt`), optional **Save**, hardened source-loss detection, and **Retry** preserving finalized captions.
+- **Android Quick Conversation & Streaming Stability (`0.5.1`):** Opt-in streaming Thai speech-to-text from Home with progressive partial replacement, multi-turn temporary conversation preserved across app switches, per-turn and full-conversation **Copy**, explicit external translation handoff (**Google Translate**, **ChatGPT**, **Gemini**) with sensitive clipboard copy and copy-only fallback, expanded streaming queues (`INPUT_LIMIT = 256`, Android `capacity = 192`), `960 ms` default look-ahead with `960 / 480 ms` toggle, and fixed Light-mode text selection handles.
+- **Refined Android UI:** Monochrome custom switches, checkboxes, radio buttons, and focus-bordered inputs with TalkBack semantics; **Merge** moved into the `History` header with a 3-node merge icon.
+
+## Remaining Limitations & Honest Disclosures
+
+- **Limited physical Android testing:** An initial live microphone test of Android `0.5.1` Quick Conversation in `960 ms` mode succeeded on a physical Redmi Note 11 Pro 4G (matching on-device native CLI benchmarks where `960 ms` sustained 0.80–0.92× RTF while `480 ms` exceeded real time at 1.06× RTF). Full endurance sessions, thermal behavior, and compatibility across other Android devices have not yet been validated.
+- **macOS ad-hoc signing & unnotarized DMG:** The macOS `0.5.1` BYOM app is locally ad-hoc signed without Apple Developer notarization. Use **Privacy & Security → Open Anyway** only after verifying `SHA256SUMS.txt`. When upgrading over an earlier ad-hoc build, remove and re-add the app in **Screen & System Audio Recording** if macOS rejects the updated ad-hoc signature.
+- **Browser audio capture on macOS:** Selecting a browser in ScreenCaptureKit captures audio from that browser process, which can include other tabs.
+- **Streaming boundaries:** Temporary in-memory caption/turn history is capped at the latest 200 entries (the UI shows how many earlier entries were trimmed). Streaming keyword boosting remains intentionally disabled.
+- **Out of scope:** In-app machine translation, speaker diarization, voice enhancement, and cloud services are not included.

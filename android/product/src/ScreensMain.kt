@@ -70,6 +70,45 @@ internal fun MainActivity.renderHome(content: LinearLayout, palette: Palette) {
     }
     content.addView(hero, LinearLayout.LayoutParams(-1, -2).apply {
         topMargin = Ui.dp(this@renderHome, 4)
+        bottomMargin = Ui.dp(this@renderHome, 12)
+    })
+
+    // Quick Conversation entry card (opt-in live Thai speech, separate streaming pack)
+    val quickSnap = product.quickConversation.snapshot()
+    val quickCard = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = Ui.dp(this@renderHome, 64)
+        background = Ui.ripple(this@renderHome, palette, palette.surface, stroke = palette.line, radiusDp = 18f)
+        setPadding(Ui.dp(this@renderHome, 14), Ui.dp(this@renderHome, 12), Ui.dp(this@renderHome, 14), Ui.dp(this@renderHome, 12))
+        setOnClickListener { openQuickConversation() }
+    }
+    quickCard.addView(
+        Ui.tile(this, palette, UiIcon.MIC, warn = quickSnap.phase == QuickPhase.ERROR),
+        LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)).apply { marginEnd = Ui.dp(this@renderHome, 12) }
+    )
+    val quickText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    quickText.addView(Ui.text(this, "Quick Conversation", 16f, palette.ink, bold = true))
+    val quickMs = product.store.quickLookaheadMs()
+    val quickSub = when {
+        quickSnap.phase == QuickPhase.LISTENING -> "Listening · ${quickSnap.turns.size} turn${if (quickSnap.turns.size == 1) "" else "s"}"
+        quickSnap.phase == QuickPhase.LOADING -> "Loading ${quickMs} ms streaming model…"
+        quickSnap.hasTurns -> "${quickSnap.turns.size} temporary turn${if (quickSnap.turns.size == 1) "" else "s"} · Tap to resume"
+        isModelInstalled(STREAMING) -> "Offline Thai · ${quickMs} ms · Temporary by default"
+        else -> "Live Thai speech · Separate streaming pack"
+    }
+    quickText.addView(Ui.text(this, quickSub, 13f, palette.muted).apply {
+        setPadding(0, Ui.dp(this@renderHome, 2), 0, 0)
+    })
+    quickCard.addView(quickText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = Ui.dp(this@renderHome, 8) })
+    if (quickSnap.phase == QuickPhase.LISTENING) {
+        quickCard.addView(Ui.tag(this, palette, "Live", TagStyle.LIVE))
+    } else {
+        quickCard.addView(ImageView(this).apply {
+            setImageDrawable(VectorIconDrawable(UiIcon.CHEVRON, palette.muted, Ui.dp(this@renderHome, 18)))
+        })
+    }
+    content.addView(quickCard, LinearLayout.LayoutParams(-1, -2).apply {
         bottomMargin = Ui.dp(this@renderHome, 14)
     })
 
@@ -167,9 +206,18 @@ internal fun MainActivity.sessionListRow(meeting: Meeting, palette: Palette): Li
 }
 
 internal fun MainActivity.renderHistory(content: LinearLayout, palette: Palette) {
-    content.addView(Ui.text(this, "History", 28f, palette.ink, bold = true).apply {
-        setPadding(0, Ui.dp(this@renderHistory, 2), 0, Ui.dp(this@renderHistory, 12))
+    val mergeableCount = product.store.meetings().count { it.saved && it.chunks > 0 && it.state != "active" }
+
+    val header = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, Ui.dp(this@renderHistory, 2), 0, Ui.dp(this@renderHistory, 10))
+    }
+    header.addView(Ui.text(this, "History", 27f, palette.ink, bold = true).apply {
+        layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
     })
+    header.addView(mergeHeaderButton(palette, mergeableCount >= 2))
+    content.addView(header)
 
     lateinit var listContainer: LinearLayout
     lateinit var headerLabel: TextView
@@ -284,7 +332,7 @@ internal fun MainActivity.renderSettings(content: LinearLayout, palette: Palette
             .setSingleChoiceItems(modes.map { it.second }.toTypedArray(), checked) { dialog, which ->
                 product.store.saveThemeMode(modes[which].first)
                 dialog.dismiss()
-                rerender()
+                recreate()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -335,6 +383,43 @@ internal fun MainActivity.renderSettings(content: LinearLayout, palette: Palette
     ) {
         showModelSetup()
     })
+    content.addView(Ui.divider(this, palette))
+
+    val vadMode = product.store.vadMode()
+    content.addView(settingsRow(
+        palette = palette,
+        title = "Speech detection",
+        subtitle = "Skip quiet intervals and split at pauses in new recordings",
+        trailingTag = Ui.tag(this, palette, vadMode.title, TagStyle.NEUTRAL)
+    ) {
+        val modes = VadMode.entries
+        dialog().setTitle("Speech detection")
+            .setSingleChoiceItems(modes.map { it.title }.toTypedArray(), vadMode.ordinal) { choice, index ->
+                product.store.saveSetting("vad_mode", modes[index].name)
+                choice.dismiss()
+                rerender()
+            }
+            .setNegativeButton("Cancel", null).show()
+    })
+    content.addView(Ui.divider(this, palette))
+
+    val verifiersReady = product.hasKeywordVerifiers()
+    val vocabEnabledSetting = product.store.setting("edge_boost_enabled") == "1" && verifiersReady
+    val vocabCount = parseVocabList(product.store.setting("edge_boost_list").orEmpty()).size
+    val vocabBadge = when {
+        !verifiersReady -> "Unavailable"
+        vocabEnabledSetting && vocabCount > 0 -> "On · $vocabCount"
+        vocabCount > 0 -> "Off · $vocabCount"
+        else -> "Off"
+    }
+    content.addView(settingsRow(
+        palette = palette,
+        title = "Custom vocabulary",
+        subtitle = if (verifiersReady) "Keywords and Thai pronunciations for Typhoon ASR Edge"
+        else "Keyword boosting unavailable — import optional local verifiers",
+        trailingTag = Ui.tag(this, palette, vocabBadge, if (vocabEnabledSetting && vocabCount > 0) TagStyle.OK else TagStyle.NEUTRAL),
+        trailingChevron = true
+    ) { openVocabulary() })
     content.addView(Ui.divider(this, palette))
 
     content.addView(Ui.text(this, "AI workflow", 16f, palette.ink, bold = true).apply {
@@ -397,6 +482,47 @@ private fun MainActivity.showModelSetup() {
         .show()
 }
 
+private fun MainActivity.showKeywordSettings() {
+    val panel = LinearLayout(widgetContext()).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(Ui.dp(context, 20), 0, Ui.dp(context, 20), 0)
+    }
+    val enabled = android.widget.Switch(widgetContext()).apply {
+        text = "Boost keywords in new Edge sessions"
+        isChecked = product.store.setting("edge_boost_enabled") == "1"
+    }
+    val editor = EditText(widgetContext()).apply {
+        hint = "Keyword or Keyword = Thai pronunciation"
+        inputType = android.text.InputType.TYPE_CLASS_TEXT or
+            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        filters = arrayOf(android.text.InputFilter.LengthFilter(8192))
+        minLines = 3
+        maxLines = 7
+        setText(product.store.setting("edge_boost_list").orEmpty())
+    }
+    panel.addView(enabled)
+    panel.addView(editor)
+    val modal = dialog()
+        .setTitle("Edge keyword boosting")
+        .setMessage("One entry per line, up to 64. Add up to three pronunciations separated by |. Original ASR remains available.")
+        .setView(panel)
+        .setNegativeButton("Cancel", null)
+        .setPositiveButton("Save", null)
+        .show()
+    modal.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+        val list = editor.text.toString().trim()
+        if (!keywordListValid(list) || (enabled.isChecked && list.isEmpty())) {
+            editor.error = "Enter 1–64 keywords when enabled, with up to 120 characters per form."
+        } else {
+            product.store.saveKeywordSettings(enabled.isChecked, list)
+            modal.dismiss()
+            rerender()
+        }
+    }
+}
+
 private fun MainActivity.settingsRow(
     palette: Palette,
     title: String,
@@ -430,6 +556,30 @@ private fun MainActivity.settingsRow(
     return row
 }
 
+private fun MainActivity.mergeHeaderButton(palette: Palette, enabled: Boolean): LinearLayout {
+    val ctx = this
+    val size40 = Ui.dp(ctx, 40)
+    val iconSize = Ui.dp(ctx, 16)
+    return LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        minimumHeight = size40
+        setPadding(Ui.dp(ctx, 12), 0, Ui.dp(ctx, 12), 0)
+        background = Ui.ripple(ctx, palette, palette.tonal, null, 100f)
+        isClickable = enabled
+        isFocusable = enabled
+        isEnabled = enabled
+        contentDescription = "Merge sessions"
+        alpha = if (enabled) 1f else 0.36f
+        setOnClickListener { if (enabled) openMerge() }
+        addView(ImageView(ctx).apply {
+            setImageDrawable(VectorIconDrawable(UiIcon.MERGE, palette.onTonal, iconSize))
+            scaleType = ImageView.ScaleType.CENTER
+        }, LinearLayout.LayoutParams(iconSize, iconSize).apply { marginEnd = Ui.dp(ctx, 6) })
+        addView(Ui.text(ctx, "Merge", 13f, palette.onTonal, bold = true))
+    }
+}
+
 private fun MainActivity.showModelDetailsDialog(model: Model, isDefault: Boolean) {
     val sizeMiB = ModelFiles.assets(model).sumOf { it.bytes } / 1_048_576.0
     val status = availability(model)
@@ -439,7 +589,15 @@ private fun MainActivity.showModelDetailsDialog(model: Model, isDefault: Boolean
         appendLine(String.format(Locale.ENGLISH, "Size: %.1f MiB", sizeMiB))
         appendLine("Status: $status")
         if (model == BASE) appendLine("Disposition: Experimental (higher latency, may hallucinate on silence)")
-        else appendLine("Disposition: Recommended default")
+        else {
+            appendLine("Disposition: Recommended default")
+            val kwStatus = when (product.keywordVerifierSource()) {
+                "local_edge", "local_standalone" -> "Installed (local verified)"
+                "bundled" -> "Bundled"
+                else -> "Not installed (optional — boosting unavailable)"
+            }
+            appendLine("Keyword verifiers: $kwStatus")
+        }
         appendLine("Model ID: ${model.id}")
         appendLine("Weights: ${model.version}")
         appendLine("Engine: ${model.engine}")
@@ -497,6 +655,7 @@ internal fun MainActivity.renderNewRecording(content: LinearLayout, dock: Linear
         isSingleLine = true
         filters = arrayOf(InputFilter.LengthFilter(100))
         setText(titleDraft)
+        Ui.applySelectionTheme(this, palette)
     }
     content.addView(nameInput, LinearLayout.LayoutParams(-1, -2).apply {
         bottomMargin = Ui.dp(this@renderNewRecording, 16)
@@ -508,41 +667,63 @@ internal fun MainActivity.renderNewRecording(content: LinearLayout, dock: Linear
 
     val defaultModel = currentDefault()
     val defaultInstalled = defaultModel?.let(::isModelInstalled) == true
-    val options = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-    val choices = mutableMapOf<Int, Model?>()
-
-    fun addModelChoice(title: String, subtitle: String, model: Model?, available: Boolean) {
-        val button = RadioButton(widgetContext()).apply {
-            id = View.generateViewId()
-            text = "$title\n$subtitle"
-            setTextColor(if (available) palette.ink else palette.muted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            isEnabled = available
-            minimumHeight = Ui.dp(this@renderNewRecording, 52)
-            setPadding(Ui.dp(this@renderNewRecording, 6), Ui.dp(this@renderNewRecording, 8), 0, Ui.dp(this@renderNewRecording, 8))
-        }
-        choices[button.id] = model
-        options.addView(button)
-        if (available && (options.checkedRadioButtonId == -1 || model?.id == overrideDraft)) {
-            options.check(button.id)
-        }
-    }
-
-    addModelChoice(
+    var selectedOverride: String? = overrideDraft
+    val choiceSpecs = mutableListOf<Triple<String, String, Pair<Model?, Boolean>>>()
+    choiceSpecs.add(Triple(
         "Use default",
         "${defaultModel?.displayName() ?: "Unavailable"} · ${defaultModel?.let(::availability) ?: "Not installed"}",
-        null,
-        defaultInstalled
-    )
+        null to defaultInstalled
+    ))
     for (model in listOf(EDGE, BASE).filter { it != defaultModel }) {
         val label = if (model == BASE) "Whisper Base" else model.displayName()
         val tag = if (model == BASE) "Experimental · This session only" else "Recommended · This session only"
         val status = if (isModelInstalled(model)) tag else "${availability(model)} · This session only"
-        addModelChoice(label, status, model, isModelInstalled(model))
+        choiceSpecs.add(Triple(label, status, model to isModelInstalled(model)))
     }
-    content.addView(options)
+    if (choiceSpecs.none { it.third.second && it.third.first?.id == selectedOverride }) {
+        selectedOverride = choiceSpecs.firstOrNull { it.third.second }?.third?.first?.id
+    }
+    val radioViews = mutableListOf<Pair<Model?, TbRadioButton>>()
+    fun syncRadios() {
+        for ((model, radio) in radioViews) {
+            radio.isSelected = model?.id == selectedOverride
+        }
+    }
+    for ((title, subtitle, meta) in choiceSpecs) {
+        val (model, available) = meta
+        val radio = Ui.radioButton(this, palette, available && model?.id == selectedOverride, title) {
+            if (available) {
+                selectedOverride = model?.id
+                syncRadios()
+            }
+        }.apply { isEnabled = available }
+        radioViews += model to radio
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = Ui.dp(this@renderNewRecording, 54)
+            isClickable = available
+            isFocusable = available
+            alpha = if (available) 1f else 0.5f
+            background = Ui.ripple(this@renderNewRecording, palette, android.graphics.Color.TRANSPARENT, radiusDp = 12f)
+            setPadding(0, Ui.dp(this@renderNewRecording, 6), Ui.dp(this@renderNewRecording, 6), Ui.dp(this@renderNewRecording, 6))
+            if (available) setOnClickListener {
+                selectedOverride = model?.id
+                syncRadios()
+            }
+        }
+        row.addView(radio)
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        labels.addView(Ui.text(this, title, 15f, palette.ink, bold = true))
+        labels.addView(Ui.text(this, subtitle, 12.5f, palette.muted).apply {
+            setPadding(0, Ui.dp(this@renderNewRecording, 2), 0, 0)
+        })
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        content.addView(row)
+    }
+    syncRadios()
 
-    val canStart = choices.keys.any { options.findViewById<RadioButton>(it).isEnabled }
+    val canStart = choiceSpecs.any { it.third.second }
     if (!defaultInstalled) {
         val banner = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -567,29 +748,48 @@ internal fun MainActivity.renderNewRecording(content: LinearLayout, dock: Linear
     content.addView(Ui.text(this, "Recovery", 16f, palette.ink, bold = true).apply {
         setPadding(0, Ui.dp(this@renderNewRecording, 16), 0, Ui.dp(this@renderNewRecording, 4))
     })
-    val consentBox = CheckBox(widgetContext()).apply {
-        text = "Allow pending audio recovery\nKeep unfinished audio on this device for up to 24 hours."
-        setTextColor(palette.ink)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        minimumHeight = Ui.dp(this@renderNewRecording, 52)
-        isChecked = consentDraft
+    var consentChecked = consentDraft
+    lateinit var consentCheck: TbCheckBox
+    val consentRow = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = Ui.dp(this@renderNewRecording, 56)
+        background = Ui.ripple(this@renderNewRecording, palette, android.graphics.Color.TRANSPARENT, radiusDp = 12f)
+        setPadding(0, Ui.dp(this@renderNewRecording, 6), Ui.dp(this@renderNewRecording, 6), Ui.dp(this@renderNewRecording, 6))
+        setOnClickListener {
+            consentChecked = !consentChecked
+            consentCheck.setChecked(consentChecked)
+        }
     }
-    content.addView(consentBox)
+    consentCheck = Ui.checkBox(this, palette, consentChecked, "Allow pending audio recovery") {
+        consentChecked = !consentChecked
+        consentCheck.setChecked(consentChecked)
+    }
+    consentRow.addView(consentCheck)
+    val consentText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    consentText.addView(Ui.text(this, "Allow pending audio recovery", 14.5f, palette.ink, bold = true))
+    consentText.addView(Ui.text(this, "Keep unfinished audio on this device for up to 24 hours.", 12.5f, palette.muted).apply {
+        setPadding(0, Ui.dp(this@renderNewRecording, 2), 0, 0)
+    })
+    consentRow.addView(consentText, LinearLayout.LayoutParams(0, -2, 1f))
+    content.addView(consentRow)
     content.addView(Ui.text(this, "Finished audio chunks are deleted as text commits.", 13f, palette.muted).apply {
         setPadding(Ui.dp(this@renderNewRecording, 4), Ui.dp(this@renderNewRecording, 4), 0, 0)
     })
 
-    draftFields = Triple(nameInput, options, consentBox)
-    draftChoices = choices
+    draftSnapshot = {
+        titleDraft = nameInput.text.toString()
+        consentDraft = consentChecked
+        overrideDraft = selectedOverride
+    }
 
     dock.addView(Ui.pillButton(this, palette, "Start recording", ButtonStyle.PRIMARY, UiIcon.MIC, enabled = canStart) {
-        val selectedOverride = choices[options.checkedRadioButtonId]?.id
         startCaptureIntent(
             Intent(this, CaptureService::class.java)
                 .setAction("start")
                 .putExtra("model_override", selectedOverride)
                 .putExtra("title", nameInput.text.toString())
-                .putExtra("recovery_consent", consentBox.isChecked),
+                .putExtra("recovery_consent", consentChecked),
             microphone = true
         )
     }, LinearLayout.LayoutParams(-1, -2))

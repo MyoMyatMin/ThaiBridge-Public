@@ -26,13 +26,45 @@ class Product : Application() {
     internal fun directory(model: Model) = noBackupFilesDir.resolve("models").resolve(model.id).resolve(model.version)
     internal val models by lazy {
         val adapters = mapOf(
-            EDGE to { EdgeAdapter.open(directory(EDGE)) },
+            EDGE to { EdgeAdapter.open(directory(EDGE), ::keywordVerifiers) },
             BASE to { WhisperAdapter.open(directory(BASE).resolve(BASE_FILENAME)) }
         )
         ModelManager(store, adapters) { model ->
             val dir = directory(model)
             check(!dir.exists() || dir.deleteRecursively()) { "Model removal incomplete." }
         }
+    }
+
+    internal fun localVerifierDirectory() = noBackupFilesDir.resolve("models").resolve("edge-keywords")
+
+    private fun hasBundledKeywordVerifiers(): Boolean =
+        assets.list("edge-keywords")?.toSet() == setOf("kws_verifier.json", "kws_verifier_stage1.json")
+
+    internal fun keywordVerifierSource(): String = when {
+        ModelFiles.hasVerifiedKeywordVerifiers(directory(EDGE)) -> "local_edge"
+        ModelFiles.hasVerifiedKeywordVerifiers(localVerifierDirectory()) -> "local_standalone"
+        hasBundledKeywordVerifiers() -> "bundled"
+        else -> "none"
+    }
+
+    internal fun hasKeywordVerifiers(): Boolean = keywordVerifierSource() != "none"
+
+    private fun keywordVerifiers(): java.io.File {
+        val edgeDir = directory(EDGE)
+        if (ModelFiles.hasVerifiedKeywordVerifiers(edgeDir)) return edgeDir
+        val localDir = localVerifierDirectory()
+        if (ModelFiles.hasVerifiedKeywordVerifiers(localDir)) return localDir
+        check(hasBundledKeywordVerifiers()) {
+            "Keyword boosting verifiers are not installed locally. Import verified kws_verifier*.json in Custom vocabulary."
+        }
+        val destination = cacheDir.resolve("edge-keywords")
+        check(destination.isDirectory || destination.mkdirs()) { "Could not stage Edge acoustic verifiers." }
+        for (name in listOf("kws_verifier.json", "kws_verifier_stage1.json")) {
+            assets.open("edge-keywords/$name").use { source ->
+                destination.resolve(name).outputStream().use { source.copyTo(it) }
+            }
+        }
+        return destination
     }
 
     internal data class Status(
@@ -55,4 +87,6 @@ class Product : Application() {
     @Volatile internal var status = Status()
         private set
     @Synchronized internal fun update(change: (Status) -> Status) { status = change(status) }
+
+    internal val quickConversation = QuickConversationState()
 }

@@ -20,12 +20,14 @@ class CaptureService : Service() {
     private var runner: MeetingWorker? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var destroyed = false
+    @Volatile private var quickActive = false
+    @Volatile private var quickCommand = "continue"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            "start", "recover" -> if (runner == null && !product.status.busy) startSession(intent)
+            "start", "recover" -> if (runner == null && !quickActive && !product.status.busy) startSession(intent)
             "pause" -> microphone?.pause()
             "resume" -> microphone?.resume()
             "cancel_processing" -> {
@@ -33,11 +35,25 @@ class CaptureService : Service() {
                 product.update { if (it.busy) it.copy(state = "Stopping") else it }
             }
             "stop" -> {
-                runner?.stop()
-                product.update { if (it.busy) it.copy(state = "Stopping") else it }
+                if (quickActive) {
+                    quickCommand = "stop"
+                    product.quickConversation.beginProcessing()
+                } else {
+                    runner?.stop()
+                    product.update { if (it.busy) it.copy(state = "Stopping") else it }
+                }
+            }
+            "quick_start" -> if (runner == null && !quickActive && !product.status.busy) startQuickConversation(intent)
+            "quick_stop" -> if (quickActive) {
+                quickCommand = "stop"
+                product.quickConversation.beginProcessing()
+            }
+            "quick_cancel" -> if (quickActive) {
+                quickCommand = "cancel"
+                product.quickConversation.beginProcessing()
             }
         }
-        if (runner == null) stopSelf(startId)
+        if (runner == null && !quickActive) stopSelf(startId)
         return START_NOT_STICKY
     }
 
@@ -68,7 +84,9 @@ class CaptureService : Service() {
                 product.update { it.copy(frames = frames, micLevel = level, micSignal = signal) }
             }
             val work = MeetingWorker(lease, product.store, product.spool, id, mic,
-                intent.getStringExtra("title").orEmpty(), intent.getBooleanExtra("recovery_consent", false), previous
+                intent.getStringExtra("title").orEmpty(), intent.getBooleanExtra("recovery_consent", false), previous,
+                keywords = if (lease.model.id == EDGE.id && product.hasKeywordVerifiers()) product.store.activeKeywordList() else "",
+                vadMode = if (recovering) VadMode.OFF else product.store.vadMode()
             ) { wp ->
                 product.update {
                     it.copy(
@@ -139,6 +157,106 @@ class CaptureService : Service() {
         }
     }
 
+    private fun startQuickConversation(intent: Intent) {
+        val lookaheadMs = intent.getIntExtra("lookahead_ms", 960)
+        val quiet = product.store.vadMode() == VadMode.QUIET
+        try {
+            check(QuickConversationRunner.isAvailable()) { "Streaming engine is unavailable in this build." }
+            check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                "Microphone permission denied."
+            }
+            val pack = product.directory(STREAMING)
+            ModelFiles.verify(pack, STREAMING)
+            val notice = notification("Quick Conversation · Loading")
+            if (Build.VERSION.SDK_INT >= 30) {
+                startForeground(1, notice, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(1, notice)
+            }
+            quickActive = true
+            quickCommand = "continue"
+            product.quickConversation.beginLoading(lookaheadMs)
+            wakeLock = getSystemService(PowerManager::class.java)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ThaiBridge:quick")
+                .apply { setReferenceCounted(false); acquire() }
+
+            Thread({
+                val error = runCatching {
+                    QuickConversationRunner.run(
+                        product = product,
+                        pack = pack,
+                        lookaheadMs = lookaheadMs,
+                        quiet = quiet,
+                        command = { quickCommand },
+                        onEvent = { event -> handleQuickEvent(event) },
+                        onLevel = { level, signal -> product.quickConversation.onLevel(level, signal) }
+                    )
+                }.exceptionOrNull()
+                mainExecutor.execute {
+                    releaseWakeLock()
+                    quickActive = false
+                    when (error) {
+                        null, is java.util.concurrent.CancellationException ->
+                            product.quickConversation.onStopped()
+                        else ->
+                            product.quickConversation.onError(error.message ?: "Quick Conversation interrupted.")
+                    }
+                    if (!destroyed) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }, "thaibridge-quick-conversation").start()
+        } catch (error: Exception) {
+            quickActive = false
+            releaseWakeLock()
+            product.quickConversation.onError(error.message ?: "Could not start Quick Conversation.")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
+    }
+
+    private fun handleQuickEvent(event: org.json.JSONObject) {
+        val quick = product.quickConversation
+        when (event.optString("type")) {
+            "ready" -> {
+                val ms = event.optJSONObject("provenance")?.optInt("lookahead_ms", 960) ?: 960
+                quick.onReady(ms)
+                mainExecutor.execute {
+                    if (!destroyed && quickActive) {
+                        runCatching {
+                            getSystemService(NotificationManager::class.java)
+                                .notify(1, notification("Quick Conversation · Listening"))
+                        }
+                    }
+                }
+            }
+            "utterance" -> {
+                val id = event.optLong("id", -1L)
+                if (id < 0) return
+                when (event.optString("kind")) {
+                    "partial" -> quick.onPartial(id, event.optString("text", ""))
+                    "final" -> quick.onFinal(
+                        id = id,
+                        text = event.optString("text", ""),
+                        startSample = event.optLong("start_sample", 0L),
+                        endSample = event.optLong("end_sample", 0L),
+                        reason = event.optString("reason", "").ifBlank { null }
+                    )
+                    "cancelled" -> quick.onCancelled(id)
+                }
+            }
+            "gap" -> quick.onGap(event.optLong("start_sample", 0L), event.optLong("end_sample", 0L))
+            "barrier" -> quick.onBarrier()
+            "terminal" -> {
+                val reason = event.optString("reason", "")
+                if (reason != "stopped" && reason.isNotEmpty()) {
+                    val detail = event.optString("detail", "").ifBlank { reason }
+                    quick.onError("Streaming ended: $detail")
+                }
+            }
+        }
+    }
+
     private fun releaseWakeLock() {
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
@@ -175,6 +293,10 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         destroyed = true
+        if (quickActive) {
+            quickCommand = "cancel"
+            product.quickConversation.onError("Quick Conversation service interrupted.")
+        }
         runner?.let {
             it.interrupt("Recording service interrupted.")
             product.update { s -> s.copy(state = "Draining", message = "Recording service interrupted.") }

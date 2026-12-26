@@ -67,4 +67,49 @@ internal object AiLauncher {
             true
         }.getOrDefault(false)
     }
+
+    /**
+     * Explicit external handoff for Quick Conversation:
+     * copies sensitive payload to clipboard first, then attempts native app handoff
+     * (ACTION_SEND targeted to Google Translate when available, or app launch for ChatGPT/Gemini),
+     * falling back to web URL or copy-only when unavailable.
+     */
+    fun handoffQuickTranslation(
+        context: Context,
+        destination: QuickDestination,
+        payload: String
+    ): String {
+        copySensitive(context, "ThaiBridge Quick Conversation", payload)
+        val pm = context.packageManager
+        if (destination == QuickDestination.GOOGLE_TRANSLATE) {
+            for (pkg in destination.packageNames) {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    setPackage(pkg)
+                    putExtra(Intent.EXTRA_TEXT, payload)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (sendIntent.resolveActivity(pm) != null &&
+                    runCatching { context.startActivity(sendIntent); true }.getOrDefault(false)
+                ) {
+                    return "Opened Google Translate (also copied)."
+                }
+            }
+        }
+        for (pkg in destination.packageNames) {
+            val launch = pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (launch != null && runCatching { context.startActivity(launch); true }.getOrDefault(false)) {
+                return "Copied and opened ${destination.label}."
+            }
+        }
+        val web = Intent(Intent.ACTION_VIEW, Uri.parse(destination.webUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (web.resolveActivity(pm) != null && runCatching { context.startActivity(web); true }.getOrDefault(false)) {
+            return "Copied and opened ${destination.label} in browser."
+        }
+        return "Copied to clipboard (${destination.label} app unavailable)."
+    }
 }
